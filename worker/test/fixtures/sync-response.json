@@ -1,0 +1,126 @@
+{
+	"v": 1,
+	"head_rev": 7,
+	"next_since_rev": 7,
+	"has_more": false,
+	"changes": [
+		{
+			"entity": "note",
+			"rev": 4,
+			"data": {
+				"id": "01CONTRACTNEW",
+				"slug": "contract-new",
+				"space": "note",
+				"title": "Contract New",
+				"body": "fresh",
+				"source_url": null,
+				"author": null,
+				"published_at": null,
+				"read_at": null,
+				"rev": 4,
+				"created_at": "2026-12-05T23:56:40.329Z",
+				"updated_at": "2026-12-05T23:56:40.329Z",
+				"deleted_at": null,
+				"purged_at": null
+			}
+		},
+		{
+			"entity": "note",
+			"rev": 5,
+			"data": {
+				"id": "01CONTRACTEDIT",
+				"slug": "edit",
+				"space": "note",
+				"title": "Restored",
+				"body": "after",
+				"source_url": null,
+				"author": null,
+				"published_at": null,
+				"read_at": null,
+				"rev": 5,
+				"created_at": "2026-12-05T23:56:40.327Z",
+				"updated_at": "2026-12-05T23:56:40.329Z",
+				"deleted_at": null,
+				"purged_at": null
+			}
+		},
+		{
+			"entity": "note",
+			"rev": 6,
+			"data": {
+				"id": "01CONTRACTCUT",
+				"slug": "cut",
+				"space": "cut",
+				"title": "Cut",
+				"body": "words",
+				"source_url": "https://example.com/cut",
+				"author": "Ada Lovelace",
+				"published_at": "2026-12-01T00:00:00.000Z",
+				"read_at": "2026-12-05T12:00:00.000Z",
+				"rev": 6,
+				"created_at": "2026-12-05T23:56:40.327Z",
+				"updated_at": "2026-12-05T23:56:40.327Z",
+				"deleted_at": null,
+				"purged_at": null
+			}
+		},
+		{
+			"entity": "note",
+			"rev": 7,
+			"data": {
+				"id": "01CONTRACTGONE",
+				"slug": "gone",
+				"space": "note",
+				"title": "Gone",
+				"body": "",
+				"source_url": null,
+				"author": null,
+				"published_at": null,
+				"read_at": null,
+				"rev": 7,
+				"created_at": "2026-12-05T23:56:40.327Z",
+				"updated_at": "2026-12-05T23:56:40.329Z",
+				"deleted_at": "2026-12-05T23:56:40.329Z",
+				"purged_at": null
+			}
+		}
+	],
+	"results": [
+		{
+			"mutation_id": "01M94A5CJCM7NRN2CAX70NYY8M",
+			"status": "duplicate",
+			"entity": "note",
+			"entity_id": "01CONTRACTNEW",
+			"slug": "contract-new",
+			"rev": 4,
+			"original_status": "applied"
+		},
+		{
+			"mutation_id": "01M94A5CJD78CS7AQ01S1NMV24",
+			"status": "duplicate",
+			"entity": "note",
+			"entity_id": "01CONTRACTEDIT",
+			"slug": "edit",
+			"rev": 5,
+			"original_status": "applied"
+		},
+		{
+			"mutation_id": "01M94A5CJD2KGVYQHKTH87W41Q",
+			"status": "duplicate",
+			"entity": "note",
+			"entity_id": "01CONTRACTCUT",
+			"slug": "cut",
+			"rev": 6,
+			"original_status": "applied"
+		},
+		{
+			"mutation_id": "01M94A5CJDXWWYTWHDCW2QJMY9",
+			"status": "duplicate",
+			"entity": "note",
+			"entity_id": "01CONTRACTGONE",
+			"slug": "gone",
+			"rev": 7,
+			"original_status": "applied"
+		}
+	]
+}

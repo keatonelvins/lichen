@@ -1,0 +1,27 @@
+{
+	"result": {
+		"mutation_id": "01CONTRACTCLIP",
+		"status": "applied",
+		"entity": "note",
+		"entity_id": "01M94A6W0HPK7FEF9K39NBJV3F",
+		"slug": "essay",
+		"rev": 8
+	},
+	"note": {
+		"id": "01M94A6W0HPK7FEF9K39NBJV3F",
+		"slug": "essay",
+		"space": "cut",
+		"title": "Essay",
+		"body": "# Essay\n\nwords",
+		"source_url": "https://example.com/essay",
+		"author": "Ada Lovelace",
+		"published_at": "2026-12-01T00:00:00.000Z",
+		"read_at": null,
+		"rev": 8,
+		"created_at": "2026-12-05T23:56:40.337Z",
+		"updated_at": "2026-12-05T23:56:40.337Z",
+		"deleted_at": null,
+		"purged_at": null
+	},
+	"replaced": false
+}

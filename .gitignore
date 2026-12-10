@@ -1,0 +1,13 @@
+.DS_Store
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.env
+.env.*
+*.log
+DerivedData/
+.build/
+.swiftpm/
+# generated from apple/project.yml by xcodegen
+apple/*.xcodeproj/

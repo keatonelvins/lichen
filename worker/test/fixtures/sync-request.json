@@ -1,0 +1,41 @@
+{
+	"limit": 200,
+	"mutations": [
+		{
+			"body": "fresh",
+			"id": "01CONTRACTNEW",
+			"mutation_id": "01M94A5CJCM7NRN2CAX70NYY8M",
+			"op": "note.upsert",
+			"slug": "contract-new",
+			"source": "app",
+			"space": "note",
+			"title": "Contract New"
+		},
+		{
+			"base_rev": 1,
+			"body": "after",
+			"id": "01CONTRACTEDIT",
+			"mutation_id": "01M94A5CJD78CS7AQ01S1NMV24",
+			"op": "note.upsert",
+			"snapshot_before": true,
+			"source": "app",
+			"title": "Restored"
+		},
+		{
+			"base_rev": 2,
+			"id": "01CONTRACTCUT",
+			"mutation_id": "01M94A5CJD2KGVYQHKTH87W41Q",
+			"op": "note.upsert",
+			"read_at": "2026-12-05T12:00:00.000Z",
+			"source": "app"
+		},
+		{
+			"base_rev": 3,
+			"id": "01CONTRACTGONE",
+			"mutation_id": "01M94A5CJDXWWYTWHDCW2QJMY9",
+			"op": "note.delete"
+		}
+	],
+	"since_rev": 0,
+	"v": 1
+}

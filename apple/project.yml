@@ -1,0 +1,146 @@
+name: Lichen
+options:
+  bundleIdPrefix: com.keatonelvins
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  LichenKit:
+    path: Packages/LichenKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    DEVELOPMENT_TEAM: B6MUV9U5PL
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: 1
+targets:
+  Lichen:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources: [Lichen]
+    dependencies:
+      - package: LichenKit
+        product: LichenCore
+      - package: LichenKit
+        product: LichenShared
+      - target: LichenShareExtension
+        embed: true
+    info:
+      path: Lichen/Info.plist
+      properties:
+        CFBundleDisplayName: Lichen
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.productivity
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # Bundled fonts: iOS registers via UIAppFonts; macOS loads in-process via CTFontManagerCreateFontDescriptorFromData
+        # (no ATSApplicationFontsPath directory scan or fontd XPC stall on cold launch).
+        UIAppFonts: [Kozo-Regular.ttf]
+        ITSAppUsesNonExemptEncryption: false
+        # The clipper loads arbitrary pages (including http://) in an offscreen web view.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes: [lichen]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.keatonelvins.lichen
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Paid Apple Developer entitlements (enabled via scripts/enable-paid-team.sh once Team ID is active):
+        # CODE_SIGN_ENTITLEMENTS: Entitlements/Lichen.entitlements
+        # xcodegen's default LD_RUNPATH_SEARCH_PATHS uses the iOS bundle layout, omitting Contents/Frameworks on macOS.
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@executable_path/Frameworks"
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.keatonelvins.lichen.debug
+        Release:
+          DEAD_CODE_STRIPPING: YES
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          ASSETCATALOG_COMPILER_OPTIMIZATION: time
+    scheme:
+      testTargets: [LichenTests]
+  LichenShareExtension:
+    type: app-extension
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - LichenShareExtension
+      - path: Lichen/Resources/Fonts/Kozo-Regular.ttf
+        buildPhase: resources
+    dependencies:
+      # Share Extension links ONLY LichenShared (never GRDB / LichenCore).
+      - package: LichenKit
+        product: LichenShared
+    info:
+      path: LichenShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Lichen
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIAppFonts: [Kozo-Regular.ttf]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+        ATSApplicationFontsPath: "."
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.keatonelvins.lichen.share
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@executable_path/../../../../Frameworks"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.keatonelvins.lichen.debug.share
+        Release:
+          DEAD_CODE_STRIPPING: YES
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+  LichenTests:
+    type: bundle.unit-test
+    supportedDestinations: [iOS, macOS]
+    sources: [LichenTests]
+    dependencies:
+      - target: Lichen
+      - package: LichenKit
+        product: LichenCore
+      - package: LichenKit
+        product: LichenShared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.keatonelvins.lichen.tests
+        GENERATE_INFOPLIST_FILE: YES
+        # xcodegen's default TEST_HOST uses the iOS bundle layout, which is wrong on macOS.
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Lichen.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Lichen
+        BUNDLE_LOADER: $(TEST_HOST)
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@loader_path/../Frameworks"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
