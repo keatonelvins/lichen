@@ -89,6 +89,13 @@ PY
 /usr/libexec/PlistBuddy -c "Delete :teamID" ExportOptions-TestFlight.plist 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :teamID string $TEAM_ID" ExportOptions-TestFlight.plist
 
+# Resolve the app Xcode actually built for this project (not whichever stale
+# DerivedData/Lichen-* folder sorts first).
+built_app() {
+	xcodebuild -project Lichen.xcodeproj -scheme Lichen -configuration Release -destination "$1" -showBuildSettings 2>/dev/null \
+		| awk -F" = " "/^ *BUILT_PRODUCTS_DIR = / { print \$2 \"/Lichen.app\"; exit }"
+}
+
 echo "=== Regenerating Lichen.xcodeproj ==="
 xcodegen generate
 rm -rf ~/Library/Developer/Xcode/DerivedData/Lichen-*/Build/Products/*/{LichenShared,LichenCore}.swiftmodule
@@ -105,7 +112,7 @@ xcodebuild \
 	-quiet \
 	build
 
-RELEASE_APP=$(ls -d ~/Library/Developer/Xcode/DerivedData/Lichen-*/Build/Products/Release/Lichen.app | head -n 1)
+RELEASE_APP=$(built_app "platform=macOS")
 mkdir -p ~/Applications
 rm -rf ~/Applications/Lichen.app
 cp -R "$RELEASE_APP" ~/Applications/Lichen.app
@@ -127,7 +134,7 @@ if $INSTALL_IPHONE; then
 		-allowProvisioningUpdates \
 		-quiet \
 		build
-	IOS_APP=$(ls -d ~/Library/Developer/Xcode/DerivedData/Lichen-*/Build/Products/Release-iphoneos/Lichen.app | head -n 1)
+	IOS_APP=$(built_app "platform=iOS,id=$DEVICE_ID")
 	xcrun devicectl device install app --device "$DEVICE_ID" "$IOS_APP"
 	echo "Installed Lichen.app on iPhone ($DEVICE_ID)"
 fi
