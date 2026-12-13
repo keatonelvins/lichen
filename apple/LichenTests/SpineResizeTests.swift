@@ -108,24 +108,22 @@ struct SpineResizeTests {
 		}
 	}
 
-	/// The title field keeps its identity across the switch, so it must re-measure for its new width:
+	/// A note's title keeps its identity across the switch, so it must re-measure for its new width:
 	/// a wrapped left-track title is three lines, the same title above the body is one.
 	@Test
-	func `a Cut title being edited takes its own height on each side of the compact switch`() async throws {
+	func `a note title being edited takes its own height on each side of the compact switch`() async throws {
 		let model = AppModel(
 			database: try LichenDatabase.inMemory(),
 			keychain: KeychainStore(service: "com.keatonelvins.lichen.tests.\(UUID().uuidString)")
 		)
 		try await model.database.applyAuthoritativeNote(
 			Note(
-				id: "C1", slug: "cut", space: .cut, title: "Tools That Get Out of the Way", body: "essay",
-				sourceURL: "https://example.org/a", author: "Jane Doe", publishedAt: "2026-11-28T12:00:00.000Z", rev: 1
+				id: "N1", slug: "tools", space: .note, title: "Tools That Get Out of the Way", body: "essay", rev: 1
 			),
 			force: true
 		)
 		model.reloadLocalData()
-		model.navigate(to: .note("C1", fromTrash: false))
-		model.toggleCutEditing()
+		model.navigate(to: .note("N1", fromTrash: false))
 
 		let metrics = MacWindowMetrics(width: 1100)
 		let window = NSWindow(
@@ -152,12 +150,59 @@ struct SpineResizeTests {
 			let editorFrame = editor.convert(editor.bounds, to: nil)
 			if width < 1024 {
 				#expect(titleFrame.height == line, "stacked title at \(width)pt")
-				// Blank line, metadata line, blank line between the title and the body.
-				#expect(titleFrame.minY - editorFrame.maxY == 3 * line)
+				#expect(titleFrame.minY - editorFrame.maxY == LichenMetrics.kozoRowHeight)
 			} else {
 				#expect(titleFrame.height == 3 * line, "left-track title at \(width)pt")
 				#expect(titleFrame.maxY == editorFrame.maxY)
 			}
+		}
+	}
+
+	/// Cuts keep their headline and inline metadata stacked above the centered 70ch column at every width.
+	@Test
+	func `a Cut keeps its stacked top header on both sides of the compact switch`() async throws {
+		let model = AppModel(
+			database: try LichenDatabase.inMemory(),
+			keychain: KeychainStore(service: "com.keatonelvins.lichen.tests.\(UUID().uuidString)")
+		)
+		try await model.database.applyAuthoritativeNote(
+			Note(
+				id: "C1", slug: "cut", space: .cut, title: "Tools That Get Out of the Way", body: "essay",
+				sourceURL: "https://yalereview.org/a", author: "Jane Doe", publishedAt: "2026-11-28T12:00:00.000Z", rev: 1
+			),
+			force: true
+		)
+		model.reloadLocalData()
+		model.navigate(to: .note("C1", fromTrash: false))
+		model.toggleCutEditing()
+
+		let metrics = MacWindowMetrics(width: 1100)
+		let window = NSWindow(
+			contentRect: CGRect(x: 0, y: 0, width: 1100, height: 700),
+			styleMask: [.titled, .resizable],
+			backing: .buffered,
+			defer: false
+		)
+		window.isReleasedWhenClosed = false
+		window.contentView = NSHostingView(rootView: MacRootView(model: model, metrics: metrics))
+		window.orderFront(nil)
+		defer { window.close() }
+		try await Task.sleep(for: .milliseconds(300))
+
+		let line = LichenMetrics.kozoLineHeight
+		for width in [1100, 900, 1100] as [CGFloat] {
+			window.setContentSize(CGSize(width: width, height: 700))
+			metrics.update(width: width)
+			try await Task.sleep(for: .milliseconds(50))
+
+			let title = try #require(window.contentView?.firstDescendant(ofType: LichenFieldTextView.self))
+			let editor = try #require(window.contentView?.firstDescendant(ofType: LichenNSTextView.self))
+			let titleFrame = title.convert(title.bounds, to: nil)
+			let editorFrame = editor.convert(editor.bounds, to: nil)
+			#expect(titleFrame.height == line, "Cut title stays single-line across 70ch at \(width)pt")
+			#expect(abs(titleFrame.midX - width / 2) <= 0.5)
+			#expect(abs(editorFrame.midX - width / 2) <= 0.5)
+			#expect(titleFrame.minY > editorFrame.maxY)
 		}
 	}
 

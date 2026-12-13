@@ -18,6 +18,22 @@ public enum AppAppearance: String, CaseIterable, Sendable {
 		}
 	}
 
+	var paletteLabel: String {
+		switch self {
+		case .system: "system"
+		case .light: "light"
+		case .dark: "dark"
+		}
+	}
+
+	var next: AppAppearance {
+		switch self {
+		case .system: .light
+		case .light: .dark
+		case .dark: .system
+		}
+	}
+
 	#if os(iOS)
 	var keyboardAppearance: UIKeyboardAppearance {
 		switch self {
@@ -26,20 +42,25 @@ public enum AppAppearance: String, CaseIterable, Sendable {
 		case .dark: .dark
 		}
 	}
-	#endif
 
-	func toggled(resolvedCurrent: ColorScheme) -> AppAppearance {
+	var userInterfaceStyle: UIUserInterfaceStyle {
 		switch self {
-		case .dark: .light
-		case .light: .dark
-		case .system: resolvedCurrent == .dark ? .light : .dark
+		case .system: .unspecified
+		case .light: .light
+		case .dark: .dark
 		}
 	}
+	#endif
 }
 
 nonisolated enum LichenMetrics {
 	static let kozoSize: CGFloat = 15
-	static let kozoLineHeight: CGFloat = 24
+	/// Soft-wrapped line pitch (3pt gap over Kozo's 18pt glyph box).
+	static let kozoLineHeight: CGFloat = 21
+	/// Extra space after hard newlines and between list items (9pt gap = 3:1 ratio to wraps).
+	static let kozoParagraphSpacing: CGFloat = 6
+	/// Single-item row and newline pitch (`kozoLineHeight + kozoParagraphSpacing`).
+	static let kozoRowHeight: CGFloat = kozoLineHeight + kozoParagraphSpacing // 27pt
 	static let kozoCellWidth: CGFloat = 9
 	static let metaTrackWidth: CGFloat = 13 * kozoCellWidth // 117pt
 	static let measureWidth: CGFloat = 70 * kozoCellWidth   // 630pt
@@ -48,8 +69,8 @@ nonisolated enum LichenMetrics {
 	/// Mac side margin at every width: room for the cursor dash (20pt left of the text) to clear the window edge.
 	static let spineMargin: CGFloat = 40
 	static let topSilence: CGFloat = 48
-	static let bottomSilence: CGFloat = 96 // 4 * 24pt
-	static let readingScrollStep: CGFloat = 144 // 6 * 24pt
+	static let bottomSilence: CGFloat = 108 // 4 * 27pt
+	static let readingScrollStep: CGFloat = 162 // 6 * 27pt
 }
 
 /// One text style's line geometry, for SwiftUI `Text` that can wrap.

@@ -150,6 +150,12 @@ private struct MacSpaceScrollContainer: View {
 	}
 }
 
+/// Non-observable scroll offset storage so `.onScrollGeometryChange` records `y` without
+/// invalidating `MacNoteScrollContainer` and re-evaluating the editor on every scroll frame.
+private final class ScrollYTracker {
+	var y: CGFloat = 0
+}
+
 private struct MacNoteScrollContainer: View {
 	@Bindable var model: AppModel
 	let note: Note
@@ -157,7 +163,7 @@ private struct MacNoteScrollContainer: View {
 	let showBalancingRightTrack: Bool
 
 	@State private var scrollPosition = ScrollPosition(edge: .top)
-	@State private var currentScrollY: CGFloat = 0
+	@State private var scrollTracker = ScrollYTracker()
 
 	var body: some View {
 		ScrollView {
@@ -168,8 +174,8 @@ private struct MacNoteScrollContainer: View {
 				showBalancingRightTrack: showBalancingRightTrack,
 				onBodyShift: { shift in
 					// The title moved between the left track and the top; keep the line being read where it was.
-					guard currentScrollY > 0 else { return }
-					scrollPosition.scrollTo(y: max(0, currentScrollY + shift))
+					guard scrollTracker.y > 0 else { return }
+					scrollPosition.scrollTo(y: max(0, scrollTracker.y + shift))
 				}
 			)
 			.padding(.top, LichenMetrics.topSilence)
@@ -186,7 +192,7 @@ private struct MacNoteScrollContainer: View {
 					&& (geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 48)
 			)
 		} action: { _, snap in
-			currentScrollY = snap.offsetY
+			scrollTracker.y = snap.offsetY
 			if snap.reachedBottom,
 			   let current = model.activeNote,
 			   current.space == .cut,
@@ -199,12 +205,13 @@ private struct MacNoteScrollContainer: View {
 		}
 		.onChange(of: model.scrollPulse) { _, pulse in
 			guard let pulse else { return }
-			let target = max(0, currentScrollY + pulse.deltaY)
+			let target = max(0, scrollTracker.y + pulse.deltaY)
 			withAnimation(.easeOut(duration: 0.18)) {
 				scrollPosition.scrollTo(y: target)
 			}
 		}
 		.onChange(of: note.id) { _, _ in
+			scrollTracker.y = 0
 			scrollPosition.scrollTo(edge: .top)
 		}
 		.background(Color(.ground))
@@ -319,7 +326,7 @@ private struct MacSpaceIndexView: View {
 							.font(.kozo)
 							.foregroundStyle(Color(.muted))
 					}
-					.frame(minHeight: LichenMetrics.kozoLineHeight)
+					.frame(minHeight: LichenMetrics.kozoRowHeight)
 				} else {
 					ForEach(model.trashList) { note in
 						MacNoteRow(
@@ -355,8 +362,8 @@ private struct MacSpaceIndexView: View {
 				Color.clear.frame(height: 1)
 			}
 		}
-		.frame(minHeight: LichenMetrics.kozoLineHeight)
-		.padding(.bottom, LichenMetrics.kozoLineHeight)
+		.frame(minHeight: LichenMetrics.kozoRowHeight)
+		.padding(.bottom, LichenMetrics.kozoRowHeight)
 	}
 
 	@ViewBuilder
@@ -375,11 +382,11 @@ private struct MacSpaceIndexView: View {
 					Text(verbatim: action.title)
 						.font(.kozo)
 						.foregroundStyle(Color(.ink))
-						.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+						.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 				}
 				.buttonStyle(.plain)
 			}
-			.frame(minHeight: LichenMetrics.kozoLineHeight)
+			.frame(minHeight: LichenMetrics.kozoRowHeight)
 			.id(action.id)
 		}
 	}
@@ -409,11 +416,11 @@ private struct MacNoteRow: View {
 					.font(.kozo)
 					.foregroundStyle(Color(.ink))
 					.lineLimit(1)
-					.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+					.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 			}
 			.buttonStyle(.plain)
 		}
-		.frame(minHeight: LichenMetrics.kozoLineHeight)
+		.frame(minHeight: LichenMetrics.kozoRowHeight)
 	}
 }
 
@@ -442,11 +449,11 @@ private struct MacJournalRow: View {
 					.font(.kozo)
 					.foregroundStyle(entry.hasJournalBody ? Color(.ink) : Color(.muted))
 					.lineLimit(1)
-					.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+					.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 			}
 			.buttonStyle(.plain)
 		}
-		.frame(minHeight: LichenMetrics.kozoLineHeight)
+		.frame(minHeight: LichenMetrics.kozoRowHeight)
 	}
 }
 
@@ -489,18 +496,18 @@ private struct MacPendingClipRow: View {
 						.buttonStyle(.plain)
 					}
 				}
-				.frame(minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+				.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 				if let err = clip.failedMessage {
 					Text(verbatim: err)
 						.font(.kozo)
 						.foregroundStyle(Color(.muted))
 						.lineLimit(1)
-						.frame(minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+						.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 				}
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
 		}
-		.padding(.bottom, LichenMetrics.kozoLineHeight)
+		.padding(.bottom, LichenMetrics.kozoRowHeight)
 	}
 }
 
@@ -517,11 +524,12 @@ private struct MacNoteDocumentView: View {
 		let top: CGFloat
 	}
 
-	private static let documentSpace = "lichen.note.document"
+	private nonisolated static let documentSpace = "lichen.note.document"
 
 	var body: some View {
 		let isReadOnlyCut = note.space == .cut && !model.cutEditing
 		let isEditable = !note.isDeleted && !isReadOnlyCut
+		let stacksHeader = isCompact || note.space == .cut
 
 		VStack(alignment: .leading, spacing: 0) {
 			if note.isDeleted {
@@ -540,50 +548,40 @@ private struct MacNoteDocumentView: View {
 						Text(verbatim: "restore from trash")
 							.font(.kozo)
 							.foregroundStyle(Color(.ink))
-							.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+							.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 					}
 					.buttonStyle(.plain)
 				}
-				.frame(minHeight: LichenMetrics.kozoLineHeight)
-				.padding(.bottom, 24)
+				.frame(minHeight: LichenMetrics.kozoRowHeight)
+				.padding(.bottom, LichenMetrics.kozoRowHeight)
 			}
 
-			// Cuts read like notes: the Kozo title in the left track (top on compact), its metadata under it.
+			// Notes & journal put short titles in the 13ch left track (top on compact);
+			// Cuts always stack their longer headline + inline byline above the centered 70ch column.
 			SpineRow(
-				isCompact: isCompact,
+				isCompact: stacksHeader,
 				showBalancingRightTrack: showBalancingRightTrack,
 				metaAlignment: .top
 			) {
-				VStack(alignment: .trailing, spacing: 0) {
-					InlineTitleField(
-						text: model.editorTitle,
-						style: isCompact ? .top : .leftTrack,
-						isEditable: isEditable,
-						focusPulse: model.focusPulse,
-						onChange: { model.updateEditorTitle($0) },
-						onDropToBody: { model.requestFocus(.bodyStart) }
-					)
-					.id(note.id) // fresh field, and undo history, per note
-					.padding(.bottom, isCompact ? LichenMetrics.kozoLineHeight : 0)
-
-					if note.space == .cut && !isCompact {
-						CutLeftTrackMetadata(
-							author: note.author,
-							sourceURL: note.sourceURL,
-							publishedAt: note.publishedAt ?? note.updatedAt
-						)
-						.padding(.top, LichenMetrics.kozoLineHeight)
-					}
-				}
+				InlineTitleField(
+					text: model.editorTitle,
+					style: stacksHeader ? .top : .leftTrack,
+					isEditable: isEditable,
+					focusPulse: model.focusPulse,
+					onChange: { model.updateEditorTitle($0) },
+					onDropToBody: { model.requestFocus(.bodyStart) }
+				)
+				.id(note.id) // fresh field, and undo history, per note
+				.padding(.bottom, note.space == .cut ? LichenMetrics.kozoParagraphSpacing : (isCompact ? LichenMetrics.kozoRowHeight : 0))
 			} body: {
 				VStack(alignment: .leading, spacing: 0) {
-					if note.space == .cut && isCompact {
+					if note.space == .cut {
 						CutInlineMetadataRow(
 							author: note.author,
 							sourceURL: note.sourceURL,
 							publishedAt: note.publishedAt ?? note.updatedAt
 						)
-						.padding(.bottom, LichenMetrics.kozoLineHeight)
+						.padding(.bottom, LichenMetrics.kozoRowHeight)
 					}
 
 					Group {
@@ -669,7 +667,7 @@ private func makeMacPreviewModel(route: Route? = nil, openPalette: Bool = false)
 	}
 	model.reloadLocalData()
 	if let route { model.navigate(to: route) }
-	if openPalette { model.openPalette(isDark: false) }
+	if openPalette { model.openPalette() }
 	return model
 }
 

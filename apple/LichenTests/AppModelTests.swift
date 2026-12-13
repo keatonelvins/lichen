@@ -278,8 +278,8 @@ struct AppModelTests {
 		model.reloadLocalData()
 
 		model.navigate(to: .note("P1", fromTrash: false))
-		model.openPalette(isDark: false)
-		let actionLabels = model.currentPaletteActions(isDark: false).map(\.title)
+		model.openPalette()
+		let actionLabels = model.currentPaletteActions().map(\.title)
 		#expect(actionLabels.contains("rename"))
 		#expect(actionLabels.contains("history"))
 		#expect(actionLabels.contains("delete note"))
@@ -294,19 +294,19 @@ struct AppModelTests {
 		#expect(model.paletteAutocompleteSuffix == "ign Ethos")
 
 		model.paletteQuery = "ethos"
-		model.recomputePaletteRows(isDark: false, isMac: true)
+		model.recomputePaletteRows(isMac: true)
 		let firstRow = try #require(model.paletteRows.first)
 		#expect(firstRow.title == "Design Ethos")
 
 		model.paletteQuery = "trash"
-		model.recomputePaletteRows(isDark: false, isMac: true)
+		model.recomputePaletteRows(isMac: true)
 		#expect(!model.paletteRows.contains { $0.id == "page-trash" })
 		#expect(model.paletteRows.contains { $0.title == "trash" && $0.meta == "action" })
 
 		model.movePaletteCursor(delta: 1)
 		model.paletteQuery = "brand new thought"
 		#expect(model.paletteCursorIndex == 0)
-		model.recomputePaletteRows(isDark: false, isMac: true)
+		model.recomputePaletteRows(isMac: true)
 		#expect(model.paletteRows.first?.id == "create-new")
 		#expect(model.paletteRows.first?.meta == "new note")
 		#expect(model.paletteRows.first?.title == "brand new thought")
@@ -314,6 +314,45 @@ struct AppModelTests {
 			if case .createNote(let t) = $0.kind { return t == "brand new thought" }
 			return false
 		})
+	}
+
+	@Test
+	func `theme action cycles system, light, and dark and stays searchable`() throws {
+		let model = try makeIsolatedModel()
+		let previousSaved = UserDefaults.standard.string(forKey: "lichen.appearance")
+		defer {
+			if let previousSaved {
+				UserDefaults.standard.set(previousSaved, forKey: "lichen.appearance")
+			} else {
+				UserDefaults.standard.removeObject(forKey: "lichen.appearance")
+			}
+		}
+
+		model.appearance = .system
+		model.openPalette()
+
+		func themeAction() throws -> PaletteAction {
+			try #require(model.currentPaletteActions().first { $0.id == "glob-theme" })
+		}
+
+		#expect(try themeAction().title == "theme: system")
+		model.executeAction(try themeAction())
+		#expect(model.appearance == .light)
+		#expect(try themeAction().title == "theme: light")
+
+		model.executeAction(try themeAction())
+		#expect(model.appearance == .dark)
+		#expect(try themeAction().title == "theme: dark")
+
+		model.executeAction(try themeAction())
+		#expect(model.appearance == .system)
+		#expect(try themeAction().title == "theme: system")
+
+		for term in ["auto", "system", "light", "dark", "theme"] {
+			model.paletteQuery = term
+			model.recomputePaletteRows(isMac: true)
+			#expect(model.paletteRows.contains { $0.id == "act-glob-theme" }, "missing theme row for query \(term)")
+		}
 	}
 
 	@Test
@@ -325,9 +364,9 @@ struct AppModelTests {
 		], in: model.database)
 		model.reloadLocalData()
 		model.navigate(to: .note("N1", fromTrash: false))
-		model.openPalette(isDark: false)
+		model.openPalette()
 		model.paletteQuery = "history"
-		model.recomputePaletteRows(isDark: false, isMac: true)
+		model.recomputePaletteRows(isMac: true)
 
 		let titles = model.paletteRows.map(\.title)
 		#expect(titles.first == "history")
@@ -758,6 +797,44 @@ struct AppModelTests {
 		model.toggleCutEditing()
 		try await settle()
 		#expect(window.firstResponder is LichenNSTextView)
+	}
+
+	@Test(.timeLimit(.minutes(1)))
+	func `mac editor lays out long multi-link notes contiguously and separates new lines from soft wraps`() async throws {
+		let wrapped = String(repeating: "word ", count: 24).trimmingCharacters(in: .whitespaces)
+		let section = (1...25).map { i in
+			"## Section \(i)\n\n\(wrapped)\nNext line in section \(i) with [link](https://example.org/docs/item-\(i)/details)\n"
+		}.joined(separator: "\n")
+		let model = try makeIsolatedModel()
+		try await seedNotes([Note(id: "ML1", slug: "long-md", space: .note, title: "long-md", body: section, rev: 1)], in: model.database)
+		model.reloadLocalData()
+		model.navigate(to: .note("ML1", fromTrash: false))
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled], backing: .buffered, defer: true)
+		window.contentView = NSHostingView(rootView: MacRootView(model: model, metrics: MacWindowMetrics()))
+		let editor = try #require(await view(LichenNSTextView.self, in: window) { $0.string == section })
+
+		// Querying links across the note must never corrupt TextKit 2 fragment frames.
+		_ = editor.link(at: NSPoint(x: 20, y: 12))
+		let height = editor.computedContentHeight(forWidth: LichenMetrics.measureWidth)
+		let tlm = try #require(editor.textLayoutManager)
+		let tcm = try #require(tlm.textContentManager)
+		var prevMaxY: CGFloat = 0
+		var wrappedDelta: CGFloat?
+		var newlineDelta: CGFloat?
+		tlm.enumerateTextLayoutFragments(from: tcm.documentRange.location, options: [.ensuresLayout]) { frag in
+			#expect(abs(frag.layoutFragmentFrame.minY - prevMaxY) <= 0.5)
+			if frag.textLineFragments.count >= 2, wrappedDelta == nil {
+				let l0 = frag.textLineFragments[0].typographicBounds
+				let l1 = frag.textLineFragments[1].typographicBounds
+				wrappedDelta = l1.minY - l0.minY
+				newlineDelta = frag.layoutFragmentFrame.height - l1.minY
+			}
+			prevMaxY = frag.layoutFragmentFrame.maxY
+			return true
+		}
+		#expect(abs(prevMaxY - height) <= 1)
+		#expect(wrappedDelta == LichenMetrics.kozoLineHeight)
+		#expect(newlineDelta == LichenMetrics.kozoLineHeight + LichenMetrics.kozoParagraphSpacing)
 	}
 
 	#endif

@@ -492,7 +492,7 @@ struct LichenInputField: View {
 				if focused { focusRequestHandled() }
 			}
 			.onChange(of: focusTrigger) { _, count in
-				if count > 0 { isFocused = true }
+				isFocused = count > 0
 			}
 		}
 	}

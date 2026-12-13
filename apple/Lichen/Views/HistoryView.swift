@@ -62,8 +62,8 @@ struct HistoryView: View {
 						.font(.kozo)
 						.foregroundStyle(Color(.ink))
 				}
-				.frame(minHeight: LichenMetrics.kozoLineHeight)
-				.padding(.bottom, 24)
+				.frame(minHeight: LichenMetrics.kozoRowHeight)
+				.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 				if revisions.isEmpty {
 					SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
@@ -73,7 +73,7 @@ struct HistoryView: View {
 							.font(.kozo)
 							.foregroundStyle(Color(.muted))
 					}
-					.frame(minHeight: LichenMetrics.kozoLineHeight)
+					.frame(minHeight: LichenMetrics.kozoRowHeight)
 				} else {
 					VStack(alignment: .leading, spacing: 0) {
 						ForEach(revisions.indices, id: \.self) { idx in
@@ -101,10 +101,10 @@ struct HistoryView: View {
 								}
 								.buttonStyle(.plain)
 							}
-							.frame(minHeight: LichenMetrics.kozoLineHeight)
+							.frame(minHeight: LichenMetrics.kozoRowHeight)
 						}
 					}
-					.padding(.bottom, 24)
+					.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 					if let rev = selectedRevision {
 						SpineRow(
@@ -126,8 +126,8 @@ struct HistoryView: View {
 							}
 							.buttonStyle(.plain)
 						}
-						.frame(minHeight: LichenMetrics.kozoLineHeight)
-						.padding(.bottom, 24)
+						.frame(minHeight: LichenMetrics.kozoRowHeight)
+						.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 						WordDiffBlock(
 							currentBody: note.body,
@@ -193,7 +193,7 @@ struct HistoryView: View {
 											.foregroundStyle(Color(.muted))
 									}
 									.font(.kozo)
-									.frame(minHeight: LichenMetrics.kozoLineHeight)
+									.frame(minHeight: LichenMetrics.kozoRowHeight)
 									.padding(.vertical, 4)
 								}
 								.buttonStyle(.plain)
@@ -207,7 +207,7 @@ struct HistoryView: View {
 								Text(verbatim: "— restore snapshot")
 									.font(.kozo)
 									.foregroundStyle(Color(.ink))
-									.frame(minHeight: LichenMetrics.kozoLineHeight)
+									.frame(minHeight: LichenMetrics.kozoRowHeight)
 							}
 							.buttonStyle(.plain)
 
@@ -259,6 +259,7 @@ private struct WordDiffBlock: View {
 						diffLineText(line)
 					}
 					.frame(minHeight: LichenMetrics.kozoLineHeight)
+					.padding(.bottom, LichenMetrics.kozoParagraphSpacing)
 				} else {
 					HStack(alignment: .top, spacing: 10) {
 						marginMark(for: line)
@@ -267,6 +268,7 @@ private struct WordDiffBlock: View {
 						diffLineText(line)
 					}
 					.frame(minHeight: LichenMetrics.kozoLineHeight)
+					.padding(.bottom, LichenMetrics.kozoParagraphSpacing)
 				}
 			}
 		}

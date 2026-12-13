@@ -1,6 +1,9 @@
 import LichenCore
 import LichenShared
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Unified palette (`⌘K` on Mac; Spotlight-like swipe-down sheet on iOS).
 /// Uses a muted `>` in the left track, search-or-create autocomplete, strict three-colour selection,
@@ -11,7 +14,6 @@ struct PaletteView: View {
 	let isCompact: Bool
 	let showBalancingRightTrack: Bool
 
-	@Environment(\.colorScheme) private var colorScheme
 	@State private var queryFocusTrigger = 0
 	@State private var promptFocusTrigger = 0
 	@FocusState private var tokenFocused: Bool
@@ -47,7 +49,7 @@ struct PaletteView: View {
 		.background(Color(.ground))
 		.tint(Color(.ink))
 		.onAppear {
-			model.recomputePaletteRows(isDark: colorScheme == .dark, isMac: true)
+			model.recomputePaletteRows(isMac: true)
 			if model.paletteSubmode == .root {
 				queryFocusTrigger += 1
 			} else if model.paletteSubmode == .promptClipURL {
@@ -57,7 +59,7 @@ struct PaletteView: View {
 			}
 		}
 		.onChange(of: model.paletteQuery) { _, _ in
-			model.recomputePaletteRows(isDark: colorScheme == .dark, isMac: true)
+			model.recomputePaletteRows(isMac: true)
 		}
 		.onChange(of: model.paletteSubmode) { _, submode in
 			switch submode {
@@ -81,7 +83,7 @@ struct PaletteView: View {
 			) {
 				Text(verbatim: ">")
 					.foregroundStyle(Color(.muted))
-					.padding(.top, 5)
+					.padding(.top, 2)
 			} body: {
 				LichenInputField(
 					text: model.paletteQuery,
@@ -93,7 +95,7 @@ struct PaletteView: View {
 					onChange: { model.paletteQuery = $0 },
 					onSubmit: {
 						if model.paletteRows.indices.contains(model.paletteCursorIndex) {
-							model.runPaletteRow(model.paletteRows[model.paletteCursorIndex], resolvedColorScheme: colorScheme)
+							model.runPaletteRow(model.paletteRows[model.paletteCursorIndex])
 						}
 					},
 					onTab: {
@@ -104,8 +106,8 @@ struct PaletteView: View {
 					}
 				)
 			}
-			.frame(minHeight: LichenMetrics.kozoLineHeight)
-			.padding(.bottom, 24)
+			.frame(minHeight: LichenMetrics.kozoRowHeight)
+			.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 			let activeRowID: String? = model.paletteRows.indices.contains(model.paletteCursorIndex)
 				? model.paletteRows[model.paletteCursorIndex].id
@@ -123,27 +125,27 @@ struct PaletteView: View {
 							.foregroundStyle(Color(.muted))
 					} body: {
 						Button {
-							model.runPaletteRow(row, resolvedColorScheme: colorScheme)
+							model.runPaletteRow(row)
 						} label: {
 							VStack(alignment: .leading, spacing: 0) {
 								Text(verbatim: row.title)
 									.font(.kozo)
 									.foregroundStyle(Color(.ink))
 									.lineLimit(1)
-									.frame(minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+									.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 								if let sub = row.subtitle, !sub.isEmpty {
 									Text(verbatim: sub)
 										.font(.kozo)
 										.foregroundStyle(Color(.muted))
 										.lineLimit(1)
-										.frame(minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+										.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 								}
 							}
 							.frame(maxWidth: .infinity, alignment: .leading)
 						}
 						.buttonStyle(.plain)
 					}
-					.frame(minHeight: LichenMetrics.kozoLineHeight)
+					.frame(minHeight: LichenMetrics.kozoRowHeight)
 				}
 			}
 		}
@@ -158,7 +160,7 @@ struct PaletteView: View {
 			) {
 				Text(verbatim: "clip url")
 					.foregroundStyle(Color(.muted))
-					.padding(.top, 5)
+					.padding(.top, 2)
 			} body: {
 				LichenInputField(
 					text: model.palettePromptValue,
@@ -172,7 +174,7 @@ struct PaletteView: View {
 					}
 				)
 			}
-			.frame(minHeight: LichenMetrics.kozoLineHeight)
+			.frame(minHeight: LichenMetrics.kozoRowHeight)
 
 			if let err = model.paletteErrorMessage {
 				SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
@@ -183,7 +185,7 @@ struct PaletteView: View {
 						.font(.kozo)
 						.foregroundStyle(Color(.muted))
 				}
-				.frame(minHeight: LichenMetrics.kozoLineHeight)
+				.frame(minHeight: LichenMetrics.kozoRowHeight)
 			}
 		}
 	}
@@ -218,7 +220,7 @@ struct PaletteView: View {
 					.font(.kozo)
 					.foregroundStyle(Color(.ink))
 			}
-			.frame(minHeight: LichenMetrics.kozoLineHeight)
+			.frame(minHeight: LichenMetrics.kozoRowHeight)
 
 			SpineRow(
 				isCompact: isCompact,
@@ -227,7 +229,7 @@ struct PaletteView: View {
 			) {
 				Text(verbatim: "server url")
 					.foregroundStyle(Color(.muted))
-					.padding(.top, 5)
+					.padding(.top, 2)
 			} body: {
 				LichenInputField(
 					text: model.paletteServerURLValue,
@@ -238,7 +240,7 @@ struct PaletteView: View {
 					onSubmit: saveConnection
 				)
 			}
-			.frame(minHeight: LichenMetrics.kozoLineHeight)
+			.frame(minHeight: LichenMetrics.kozoRowHeight)
 
 			SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
 				Text(verbatim: "token")
@@ -255,7 +257,7 @@ struct PaletteView: View {
 				.focused($tokenFocused)
 				.onSubmit(saveConnection)
 			}
-			.frame(minHeight: LichenMetrics.kozoLineHeight)
+			.frame(minHeight: LichenMetrics.kozoRowHeight)
 
 			if let err = model.paletteErrorMessage {
 				SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
@@ -266,7 +268,7 @@ struct PaletteView: View {
 						.font(.kozo)
 						.foregroundStyle(Color(.muted))
 				}
-				.frame(minHeight: LichenMetrics.kozoLineHeight)
+				.frame(minHeight: LichenMetrics.kozoRowHeight)
 			}
 		}
 	}
@@ -288,7 +290,7 @@ struct PaletteView: View {
 		.background(Color(.ground))
 		.onChange(of: model.paletteOpen) { _, open in
 			if open {
-				model.recomputePaletteRows(isDark: colorScheme == .dark, isMac: false)
+				model.recomputePaletteRows(isMac: false)
 				switch model.paletteSubmode {
 				case .root:
 					queryFocusTrigger += 1
@@ -297,15 +299,27 @@ struct PaletteView: View {
 				case .promptConnectServer:
 					tokenFocused = true
 				}
+			} else {
+				// Palette stays mounted off-screen on iOS, so explicitly clear its focus on close
+				// or the keyboard stays frozen over the underlying screen (e.g. after delete note).
+				queryFocusTrigger = 0
+				promptFocusTrigger = 0
+				tokenFocused = false
+				#if os(iOS)
+				if model.focusPulse == nil {
+					UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+				}
+				#endif
 			}
 		}
 		.onChange(of: model.paletteQuery) { _, _ in
-			model.recomputePaletteRows(isDark: colorScheme == .dark, isMac: false)
+			model.recomputePaletteRows(isMac: false)
 		}
 		.onChange(of: model.paletteSubmode) { _, submode in
+			guard model.paletteOpen else { return }
 			switch submode {
 			case .root:
-				if model.paletteOpen { queryFocusTrigger += 1 }
+				queryFocusTrigger += 1
 			case .promptClipURL:
 				promptFocusTrigger += 1
 			case .promptConnectServer:
@@ -316,7 +330,7 @@ struct PaletteView: View {
 
 	private var phoneRootContent: some View {
 		let isSearching = !model.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-		let allActions = model.currentPaletteActions(isDark: colorScheme == .dark)
+		let allActions = model.currentPaletteActions()
 		let contextActions = allActions.filter { $0.scope == .context }
 		let globalActions = allActions.filter { $0.scope == .global }
 
@@ -328,7 +342,7 @@ struct PaletteView: View {
 						VStack(alignment: .leading, spacing: 0) {
 							ForEach(model.paletteRows) { row in
 								Button {
-									model.runPaletteRow(row, resolvedColorScheme: colorScheme)
+									model.runPaletteRow(row)
 								} label: {
 									HStack(alignment: .firstTextBaseline, spacing: 16) {
 										VStack(alignment: .leading, spacing: 0) {
@@ -336,13 +350,13 @@ struct PaletteView: View {
 												.font(.kozo)
 												.foregroundStyle(Color(.ink))
 												.lineLimit(1)
-												.frame(minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+												.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 											if let sub = row.subtitle, !sub.isEmpty {
 												Text(verbatim: sub)
 													.font(.kozo)
 													.foregroundStyle(Color(.muted))
 													.lineLimit(1)
-													.frame(minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+													.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 											}
 										}
 										Spacer()
@@ -362,7 +376,7 @@ struct PaletteView: View {
 						VStack(alignment: .leading, spacing: 0) {
 							ForEach(model.paletteRows) { row in
 								Button {
-									model.runPaletteRow(row, resolvedColorScheme: colorScheme)
+									model.runPaletteRow(row)
 								} label: {
 									HStack {
 										Text(verbatim: row.title)
@@ -375,7 +389,7 @@ struct PaletteView: View {
 											.monospacedDigit()
 											.foregroundStyle(Color(.muted))
 									}
-									.frame(minHeight: LichenMetrics.kozoLineHeight)
+									.frame(minHeight: LichenMetrics.kozoRowHeight)
 									.padding(.vertical, 6)
 								}
 								.buttonStyle(.plain)
@@ -393,11 +407,11 @@ struct PaletteView: View {
 				VStack(alignment: .leading, spacing: 24) {
 					if !contextActions.isEmpty {
 						PhoneActionGrid(actions: contextActions, isInk: true) { action in
-							model.executeAction(action, resolvedColorScheme: colorScheme)
+							model.executeAction(action)
 						}
 					}
 					PhoneActionGrid(actions: globalActions, isInk: false) { action in
-						model.executeAction(action, resolvedColorScheme: colorScheme)
+						model.executeAction(action)
 					}
 				}
 				.padding(.horizontal, 20)
@@ -418,7 +432,7 @@ struct PaletteView: View {
 					onChange: { model.paletteQuery = $0 },
 					onSubmit: {
 						if let first = model.paletteRows.first {
-							model.runPaletteRow(first, resolvedColorScheme: colorScheme)
+							model.runPaletteRow(first)
 						}
 					}
 				)
@@ -550,7 +564,7 @@ private struct PhoneActionGrid: View {
 					Text(verbatim: action.title)
 						.font(.kozo)
 						.foregroundStyle(isInk ? Color(.ink) : Color(.muted))
-						.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
+						.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 				}
 				.buttonStyle(.plain)
 			}

@@ -79,7 +79,7 @@ struct SpineTracks: Layout {
 
 	private static let compactGap: CGFloat = 16
 	/// The dash sits this far left of the text column and this far down its first line.
-	private static let dashOffset = CGPoint(x: -20, y: 12)
+	private static let dashOffset = CGPoint(x: -20, y: LichenMetrics.kozoRowHeight / 2)
 
 	private struct Slot {
 		var origin: CGPoint = .zero

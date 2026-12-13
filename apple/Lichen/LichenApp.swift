@@ -35,6 +35,13 @@ private final class StartupPreloader: Sendable {
 @main
 enum LichenMacEntry {
 	static func main() {
+		// Render Kozo at its true outline weight (pure grayscale AA) instead of CoreGraphics's
+		// LCD stem dilation, matching terminal renderers like Rex.
+		UserDefaults.standard.register(defaults: [
+			"CGFontRenderingFontSmoothingDisabled": true,
+			"AppleFontSmoothing": 0,
+		])
+
 		// Keep unit-test host runs headless and side-effect free.
 		if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
 			let app = NSApplication.shared
@@ -337,8 +344,7 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 	@objc private func commandPaletteAction() {
 		guard let model else { return }
 		ensureWindowVisible()
-		let isDark = (window?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-		model.openPalette(isDark: isDark)
+		model.openPalette()
 	}
 	@objc private func openNotesAction() {
 		ensureWindowVisible()
@@ -378,6 +384,7 @@ private struct MacRootHostView: View {
 }
 
 #else
+import UIKit
 
 @main
 struct LichenApp: App {
@@ -395,9 +402,25 @@ struct LichenApp: App {
 				.onChange(of: scenePhase) { _, phase in
 					handleScenePhase(phase)
 				}
+				.onChange(of: model.appearance) { _, appearance in
+					applyWindowAppearance(appearance)
+				}
 				.task {
+					applyWindowAppearance(model.appearance)
 					model.onSceneActive()
 				}
+		}
+	}
+
+	private func applyWindowAppearance(_ appearance: AppAppearance) {
+		// `.preferredColorScheme(nil)` alone does not reliably revert `UIWindow.overrideUserInterfaceStyle`
+		// back to `.unspecified` after `.light`/`.dark` was active, so sync UIKit windows explicitly.
+		let style = appearance.userInterfaceStyle
+		for scene in UIApplication.shared.connectedScenes {
+			guard let windowScene = scene as? UIWindowScene else { continue }
+			for window in windowScene.windows {
+				window.overrideUserInterfaceStyle = style
+			}
 		}
 	}
 

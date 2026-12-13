@@ -132,7 +132,9 @@ struct PlainTextEditor: NSViewRepresentable {
 		coord.onClimbToTitle = onClimbToTitle
 		coord.onBlur = onBlur
 		textView.onFocus = context.environment.focusRequestHandled
-		textView.isEditable = isEditable
+		if textView.isEditable != isEditable {
+			textView.isEditable = isEditable
+		}
 		textView.insertionPointColor = NSColor(resource: .ink)
 		if textView.shortensLinks != shortensLinks {
 			textView.shortensLinks = shortensLinks
@@ -235,6 +237,7 @@ struct PlainTextEditor: NSViewRepresentable {
 		let paragraph = NSMutableParagraphStyle()
 		paragraph.minimumLineHeight = LichenMetrics.kozoLineHeight
 		paragraph.maximumLineHeight = LichenMetrics.kozoLineHeight
+		paragraph.paragraphSpacing = LichenMetrics.kozoParagraphSpacing
 		let attrs: [NSAttributedString.Key: Any] = [
 			.font: font,
 			.foregroundColor: NSColor(resource: .ink),
@@ -394,6 +397,12 @@ class LichenTextView: NSTextView {
 		applySelectionStyle(focused: window?.firstResponder === self)
 	}
 
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		insertionPointColor = NSColor(resource: .ink)
+		applySelectionStyle(focused: window?.firstResponder === self)
+	}
+
 	private func applySelectionStyle(focused: Bool) {
 		let ink = NSColor(resource: .ink)
 		selectedTextAttributes = focused && window?.isKeyWindow == true
@@ -461,10 +470,26 @@ final class LichenNSTextView: LichenTextView {
 		invalidateIntrinsicContentSize()
 	}
 
-	/// The link drawn under `point`. Tests the glyphs, so a click beside a short line still edits it.
+	/// The link drawn under `point`. Hit-tests only the fragment at `point` so pointer moves never
+	/// force TextKit 2 to measure links across the whole document (and a click beside a short line still edits it).
 	func link(at point: NSPoint) -> NoteLink? {
-		links.first { link in
-			rects(for: showsShortLinks ? link.shortRange ?? link.range : link.range).contains { $0.contains(point) }
+		guard !links.isEmpty,
+			  let textLayoutManager,
+			  let contentManager = textLayoutManager.textContentManager
+		else { return nil }
+		let origin = textContainerOrigin
+		let containerPoint = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+		guard let fragment = textLayoutManager.textLayoutFragment(for: containerPoint),
+			  fragment.layoutFragmentFrame.contains(containerPoint)
+		else { return nil }
+		let start = contentManager.offset(from: contentManager.documentRange.location, to: fragment.rangeInElement.location)
+		let end = contentManager.offset(from: contentManager.documentRange.location, to: fragment.rangeInElement.endLocation)
+		guard start != NSNotFound, end != NSNotFound, end > start else { return nil }
+		let fragmentRange = NSRange(location: start, length: end - start)
+		return links.first { link in
+			let visible = showsShortLinks ? link.shortRange ?? link.range : link.range
+			guard NSIntersectionRange(visible, fragmentRange).length > 0 else { return false }
+			return rects(for: visible).contains { $0.contains(point) }
 		}
 	}
 
@@ -520,6 +545,20 @@ final class LichenNSTextView: LichenTextView {
 		!isFocused && link(at: convert(event.locationInWindow, from: nil)) != nil
 	}
 
+	/// SwiftUI's `HostingScrollView` leaves nested representables with an empty `preparedContentRect`,
+	/// giving TextKit 2's viewport controller zero overdraw buffer above/below the visible edge.
+	override var preparedContentRect: NSRect {
+		get {
+			let visible = visibleRect
+			guard !visible.isEmpty else { return super.preparedContentRect }
+			let pad = min(visible.height, 400)
+			return visible.insetBy(dx: 0, dy: -pad).intersection(bounds)
+		}
+		set {
+			super.preparedContentRect = newValue
+		}
+	}
+
 	override func setFrameSize(_ newSize: NSSize) {
 		super.setFrameSize(newSize)
 		if let container = textContainer, container.containerSize.width != newSize.width {
@@ -534,15 +573,10 @@ final class LichenNSTextView: LichenTextView {
 		if let container = textContainer, container.containerSize.width != width {
 			container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
 		}
-		var maxY: CGFloat = 0
-		textLayoutManager.enumerateTextLayoutFragments(
-			from: contentManager.documentRange.endLocation,
-			options: [.reverse, .ensuresLayout]
-		) { fragment in
-			maxY = fragment.layoutFragmentFrame.maxY
-			return false
-		}
-		return max(maxY, 48)
+		// Lay out contiguously up front: measuring only the last fragment leaves earlier paragraphs
+		// estimated, causing heights and Y coordinates to shift (and corrupt on link queries) while scrolling.
+		textLayoutManager.ensureLayout(for: contentManager.documentRange)
+		return max(ceil(textLayoutManager.usageBoundsForTextContainer.height), 48)
 	}
 }
 
@@ -681,6 +715,7 @@ struct PlainTextEditor: UIViewRepresentable {
 		let paragraph = NSMutableParagraphStyle()
 		paragraph.minimumLineHeight = LichenMetrics.kozoLineHeight
 		paragraph.maximumLineHeight = LichenMetrics.kozoLineHeight
+		paragraph.paragraphSpacing = LichenMetrics.kozoParagraphSpacing
 		let attrs: [NSAttributedString.Key: Any] = [
 			.font: font,
 			.foregroundColor: UIColor(resource: .ink),
@@ -715,6 +750,12 @@ struct PlainTextEditor: UIViewRepresentable {
 
 		func textViewDidChange(_ textView: UITextView) {
 			guard !isProgrammaticUpdate else { return }
+			// Clearing a note can drop `paragraphStyle` from UIKit's typingAttributes.
+			if textView.text.isEmpty, textView.markedTextRange == nil,
+			   let lichen = textView as? LichenUITextView, !lichen.baseAttributes.isEmpty
+			{
+				lichen.typingAttributes = lichen.baseAttributes
+			}
 			textView.invalidateIntrinsicContentSize()
 			onTextChange(textView.text)
 		}
@@ -847,11 +888,25 @@ final class LichenUITextView: UITextView {
 		invalidateIntrinsicContentSize()
 	}
 
-	/// The link drawn under `point`, testing the glyphs so a tap beside a short line still edits.
+	/// The link drawn under `point`, hit-testing only the fragment at `point` so taps beside a short line still edit.
 	func link(at point: CGPoint) -> NoteLink? {
-		links.first { link in
-			let range = shortensLinks && !isEditingNote ? link.shortRange ?? link.range : link.range
-			return rects(for: range).contains { $0.contains(point) }
+		guard !links.isEmpty,
+			  let textLayoutManager,
+			  let contentManager = textLayoutManager.textContentManager
+		else { return nil }
+		let inset = textContainerInset
+		let containerPoint = CGPoint(x: point.x - inset.left, y: point.y - inset.top)
+		guard let fragment = textLayoutManager.textLayoutFragment(for: containerPoint),
+			  fragment.layoutFragmentFrame.contains(containerPoint)
+		else { return nil }
+		let start = contentManager.offset(from: contentManager.documentRange.location, to: fragment.rangeInElement.location)
+		let end = contentManager.offset(from: contentManager.documentRange.location, to: fragment.rangeInElement.endLocation)
+		guard start != NSNotFound, end != NSNotFound, end > start else { return nil }
+		let fragmentRange = NSRange(location: start, length: end - start)
+		return links.first { link in
+			let visible = shortensLinks && !isEditingNote ? link.shortRange ?? link.range : link.range
+			guard NSIntersectionRange(visible, fragmentRange).length > 0 else { return false }
+			return rects(for: visible).contains { $0.contains(point) }
 		}
 	}
 

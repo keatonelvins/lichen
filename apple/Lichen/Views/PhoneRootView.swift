@@ -11,7 +11,6 @@ import UIKit
 /// - Layer 3: Spotlight-like 1:1 pull-down / push-up unified palette sheet
 struct PhoneRootView: View {
 	@Bindable var model: AppModel
-	@Environment(\.colorScheme) private var colorScheme
 
 	@State private var containerSize: CGSize = CGSize(width: 393, height: 852)
 	@State private var paletteDragOffset: CGFloat = 0
@@ -86,9 +85,12 @@ struct PhoneRootView: View {
 				resetActiveGestures()
 			}
 		}
-		.onChange(of: model.currentRoute) { _, _ in
+		.onChange(of: model.currentRoute) { _, route in
 			detailScrollAtTop = true
 			resetActiveGestures()
+			if case .list = route, model.focusPulse == nil {
+				dismissKeyboard()
+			}
 		}
 		.simultaneousGesture(unifiedGesture)
 		.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -157,7 +159,7 @@ struct PhoneRootView: View {
 				}
 				if !model.paletteOpen && typingDragStart != value.startLocation && canPullPalette && dy > 16 && dy > abs(dx) * 1.4 {
 					dismissKeyboard()
-					model.recomputePaletteRows(isDark: colorScheme == .dark, isMac: false)
+					model.recomputePaletteRows(isMac: false)
 					isDraggingPalette = true
 					paletteDragOffset = dy
 					return
@@ -187,7 +189,7 @@ struct PhoneRootView: View {
 						withAnimation(settle) {
 							isDraggingPalette = false
 							paletteDragOffset = 0
-							if shouldOpen { model.openPalette(isDark: colorScheme == .dark) }
+							if shouldOpen { model.openPalette() }
 						}
 					}
 				} else if isSwipingBack {
@@ -246,8 +248,8 @@ private struct PhoneIndexLayer: View {
 								.foregroundStyle(Color(.muted))
 						}
 						.font(.kozo)
-						.frame(minHeight: LichenMetrics.kozoLineHeight)
-						.padding(.bottom, 24)
+						.frame(minHeight: LichenMetrics.kozoRowHeight)
+						.padding(.bottom, LichenMetrics.kozoRowHeight)
 					}
 
 					PhoneListContent(model: model, space: activeTab)
@@ -270,6 +272,7 @@ private struct PhoneIndexLayer: View {
 				.padding(.bottom, 24)
 			}
 			.scrollIndicators(.hidden)
+			.scrollDismissesKeyboard(.interactively)
 			.onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y <= 4 } action: { _, atTop in
 				onScrollAtTopChanged(atTop)
 			}
@@ -325,8 +328,8 @@ private struct PhoneListContent: View {
 								.foregroundStyle(Color(.muted))
 						}
 						.font(.kozo)
-						.frame(minHeight: LichenMetrics.kozoLineHeight)
-						.padding(.vertical, 6)
+						.frame(minHeight: LichenMetrics.kozoRowHeight)
+						.padding(.vertical, 5)
 					}
 					.buttonStyle(.plain)
 				}
@@ -352,7 +355,7 @@ private struct PhoneListContent: View {
 									.monospacedDigit()
 									.foregroundStyle(Color(.muted))
 							}
-							.frame(minHeight: LichenMetrics.kozoLineHeight)
+							.frame(minHeight: LichenMetrics.kozoRowHeight)
 							Text(verbatim: entry.journalPreviewLine)
 								.foregroundStyle(entry.hasJournalBody ? Color(.ink) : Color(.muted))
 								.lineLimit(1)
@@ -415,8 +418,8 @@ private struct PhoneListContent: View {
 								.foregroundStyle(Color(.muted))
 						}
 						.font(.kozo)
-						.frame(minHeight: LichenMetrics.kozoLineHeight)
-						.padding(.vertical, 6)
+						.frame(minHeight: LichenMetrics.kozoRowHeight)
+						.padding(.vertical, 5)
 					}
 					.buttonStyle(.plain)
 				}
@@ -427,7 +430,7 @@ private struct PhoneListContent: View {
 				Text(verbatim: "nothing in trash")
 					.font(.kozo)
 					.foregroundStyle(Color(.muted))
-					.frame(minHeight: LichenMetrics.kozoLineHeight)
+					.frame(minHeight: LichenMetrics.kozoRowHeight)
 			} else {
 				ForEach(model.trashList) { note in
 					Button {
@@ -443,8 +446,8 @@ private struct PhoneListContent: View {
 								.foregroundStyle(Color(.muted))
 						}
 						.font(.kozo)
-						.frame(minHeight: LichenMetrics.kozoLineHeight)
-						.padding(.vertical, 6)
+						.frame(minHeight: LichenMetrics.kozoRowHeight)
+						.padding(.vertical, 5)
 					}
 					.buttonStyle(.plain)
 				}
@@ -461,8 +464,8 @@ private struct PhoneListContent: View {
 				Text(verbatim: "— \(action.title)")
 					.font(.kozo)
 					.foregroundStyle(Color(.ink))
-					.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoLineHeight, alignment: .leading)
-					.padding(.vertical, 6)
+					.frame(maxWidth: .infinity, minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
+					.padding(.vertical, 5)
 			}
 			.buttonStyle(.plain)
 		}
@@ -547,21 +550,21 @@ private struct PhoneDetailLayer: View {
 								Text(verbatim: "— restore from trash")
 									.font(.kozo)
 									.foregroundStyle(Color(.ink))
-									.frame(minHeight: LichenMetrics.kozoLineHeight)
+									.frame(minHeight: LichenMetrics.kozoRowHeight)
 							}
 							.buttonStyle(.plain)
-							.padding(.bottom, 24)
+							.padding(.bottom, LichenMetrics.kozoRowHeight)
 						}
 
 						if note.space == .cut {
 							PhoneTitleField(model: model, isEditable: isEditable)
-								.padding(.bottom, LichenMetrics.kozoLineHeight)
+								.padding(.bottom, LichenMetrics.kozoParagraphSpacing)
 							CutInlineMetadataRow(
 								author: note.author,
 								sourceURL: note.sourceURL,
 								publishedAt: note.publishedAt ?? note.updatedAt
 							)
-							.padding(.bottom, LichenMetrics.kozoLineHeight)
+							.padding(.bottom, LichenMetrics.kozoRowHeight)
 						}
 
 						if isReadOnlyCut {
@@ -644,7 +647,7 @@ private func makePhonePreviewModel(route: Route? = nil, openPalette: Bool = fals
 	}
 	model.reloadLocalData()
 	if let route { model.navigate(to: route) }
-	if openPalette { model.openPalette(isDark: false) }
+	if openPalette { model.openPalette() }
 	return model
 }
 

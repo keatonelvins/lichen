@@ -30,11 +30,6 @@ final class MacKeyboardController {
 		}
 	}
 
-	private var resolvedColorScheme: ColorScheme {
-		let appearance = NSApp.keyWindow?.effectiveAppearance ?? NSApp.effectiveAppearance
-		return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
-	}
-
 	private func isEditingText() -> Bool {
 		guard let responder = NSApp.keyWindow?.firstResponder else { return false }
 		return responder is NSTextView || responder is NSTextField
@@ -124,7 +119,7 @@ final class MacKeyboardController {
 				}
 				if (noMods && chars == ";") || keyCode == 36 {
 					if model.paletteRows.indices.contains(model.paletteCursorIndex) {
-						model.runPaletteRow(model.paletteRows[model.paletteCursorIndex], resolvedColorScheme: resolvedColorScheme)
+						model.runPaletteRow(model.paletteRows[model.paletteCursorIndex])
 						return true
 					}
 				}
@@ -166,7 +161,7 @@ final class MacKeyboardController {
 		// 4. Global `⌘` shortcuts
 		if hasCmd {
 			if !hasShift && chars == "k" {
-				model.openPalette(isDark: resolvedColorScheme == .dark)
+				model.openPalette()
 				return true
 			}
 			if !hasShift && chars == "[" {

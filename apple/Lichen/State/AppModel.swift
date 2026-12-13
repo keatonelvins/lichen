@@ -1149,7 +1149,7 @@ final class AppModel {
 
 	// MARK: - Palette
 
-	func openPalette(isDark: Bool) {
+	func openPalette() {
 		flushActiveBufferIfDirty()
 		paletteQuery = ""
 		paletteSubmode = .root
@@ -1158,7 +1158,7 @@ final class AppModel {
 		pendingClipMutation = nil
 		paletteCursorIndex = 0
 		paletteOpen = true
-		recomputePaletteRows(isDark: isDark, isMac: Self.isMacPlatform)
+		recomputePaletteRows(isMac: Self.isMacPlatform)
 	}
 
 	func closePalette() {
@@ -1170,19 +1170,19 @@ final class AppModel {
 		pendingClipMutation = nil
 	}
 
-	func currentPaletteActions(isDark: Bool) -> [PaletteAction] {
+	func currentPaletteActions() -> [PaletteAction] {
 		PaletteEngine.actions(
 			route: currentRoute,
 			activeNote: activeNote,
 			cutEditing: cutEditing,
 			sortOrder: sortOrders[activeSpace] ?? .desc,
-			isDark: isDark,
+			appearance: appearance,
 			isMac: Self.isMacPlatform,
 			isConnected: isConnected
 		)
 	}
 
-	func recomputePaletteRows(isDark: Bool, isMac: Bool) {
+	func recomputePaletteRows(isMac: Bool) {
 		let fts: [NoteSearchMatch]
 		if paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			fts = []
@@ -1199,7 +1199,7 @@ final class AppModel {
 			liveNotes: allLiveNotes,
 			ftsMatches: fts,
 			recentNoteIDs: recentNoteIDs,
-			actions: currentPaletteActions(isDark: isDark),
+			actions: currentPaletteActions(),
 			isMac: isMac
 		)
 		if paletteRows.isEmpty || paletteCursorIndex >= paletteRows.count {
@@ -1213,7 +1213,7 @@ final class AppModel {
 		paletteCursorIndex = (paletteCursorIndex + delta + count) % count
 	}
 
-	func runPaletteRow(_ row: PaletteRow, resolvedColorScheme: ColorScheme) {
+	func runPaletteRow(_ row: PaletteRow) {
 		switch row.kind {
 		case .openNote(let id):
 			closePalette()
@@ -1225,11 +1225,11 @@ final class AppModel {
 			closePalette()
 			createNewNote(initialTitle: title, focus: .bodyEnd)
 		case .runAction(let action):
-			executeAction(action, resolvedColorScheme: resolvedColorScheme)
+			executeAction(action)
 		}
 	}
 
-	func executeAction(_ action: PaletteAction, resolvedColorScheme: ColorScheme) {
+	func executeAction(_ action: PaletteAction) {
 		switch action.kind {
 		case .restoreNote(let id):
 			closePalette()
@@ -1239,7 +1239,7 @@ final class AppModel {
 			toggleCutEditing()
 		case .toggleRead(let id):
 			toggleNoteRead(id: id)
-			recomputePaletteRows(isDark: resolvedColorScheme == .dark, isMac: Self.isMacPlatform)
+			recomputePaletteRows(isMac: Self.isMacPlatform)
 		case .renameNote:
 			closePalette()
 			requestFocus(.title)
@@ -1251,7 +1251,7 @@ final class AppModel {
 			deleteNote(id: id)
 		case .cycleSort(let space):
 			cycleSort(for: space)
-			recomputePaletteRows(isDark: resolvedColorScheme == .dark, isMac: Self.isMacPlatform)
+			recomputePaletteRows(isMac: Self.isMacPlatform)
 		case .newNote:
 			closePalette()
 			createNewNote()
@@ -1266,11 +1266,10 @@ final class AppModel {
 		case .openTrash:
 			closePalette()
 			navigate(to: .list(.trash))
-		case .toggleAppearance:
-			appearance = appearance.toggled(resolvedCurrent: resolvedColorScheme)
+		case .cycleAppearance:
+			appearance = appearance.next
 			UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceDefaultsKey)
-			let nextDark = appearance == .dark
-			recomputePaletteRows(isDark: nextDark, isMac: Self.isMacPlatform)
+			recomputePaletteRows(isMac: Self.isMacPlatform)
 		case .promptConnectServer:
 			paletteSubmode = .promptConnectServer
 			paletteErrorMessage = nil

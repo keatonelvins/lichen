@@ -71,7 +71,7 @@ enum PaletteActionKind: Equatable, Sendable {
 	case todayJournal
 	case promptClipURL
 	case openTrash
-	case toggleAppearance
+	case cycleAppearance
 	case promptConnectServer
 	case openKeys
 	case syncNow
@@ -113,7 +113,7 @@ enum PaletteEngine {
 		activeNote: Note?,
 		cutEditing: Bool,
 		sortOrder: ListSortOrder,
-		isDark: Bool,
+		appearance: AppAppearance,
 		isMac: Bool,
 		isConnected: Bool
 	) -> [PaletteAction] {
@@ -247,11 +247,11 @@ enum PaletteEngine {
 		list.append(
 			PaletteAction(
 				id: "glob-theme",
-				title: isDark ? "light mode" : "dark mode",
+				title: "theme: \(appearance.paletteLabel)",
 				scope: .global,
 				shortcut: nil,
-				keywords: "theme appearance eink",
-				kind: .toggleAppearance
+				keywords: "theme appearance auto system light dark mode eink",
+				kind: .cycleAppearance
 			)
 		)
 		list.append(

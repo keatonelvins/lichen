@@ -203,9 +203,11 @@ struct MarkdownReaderView: View {
 	@State private var parsed = ParsedMarkdown()
 
 	var body: some View {
-		LazyVStack(alignment: .leading, spacing: 0) {
-			ForEach(parsed.rows(for: markdown), id: \.block.id) { row in
-				MarkdownBlockRow(block: row.block, isFirst: row.isFirst, closesList: row.closesList)
+		// Plain VStack: MarkdownReaderView sits inside SpineTracks on macOS, where a nested
+		// LazyVStack breaks scroll-viewport height estimation and loads rows piecemeal.
+		VStack(alignment: .leading, spacing: 0) {
+			ForEach(parsed.rows(for: markdown)) { row in
+				MarkdownBlockRow(row: row)
 			}
 		}
 		.frame(maxWidth: .infinity, alignment: .leading)
@@ -215,9 +217,18 @@ struct MarkdownReaderView: View {
 	}
 }
 
-/// Parses an article once and again only when its text changes, however often a parent re-creates the reader.
+/// Parses an article and its inline Markdown once, and again only when its text changes, however often a parent re-creates the reader.
 private final class ParsedMarkdown {
-	typealias Row = (block: MarkdownBlock, isFirst: Bool, closesList: Bool)
+	struct Row: Identifiable {
+		let block: MarkdownBlock
+		let styledText: AttributedString?
+		/// The article's first line sits level with the title, so a heading there takes no space above.
+		let isFirst: Bool
+		let closesList: Bool
+
+		var id: Int { block.id }
+	}
+
 	private var source: String?
 	private var rows: [Row] = []
 
@@ -225,40 +236,84 @@ private final class ParsedMarkdown {
 		if source != markdown {
 			let blocks = MarkdownBlock.parse(markdown)
 			rows = blocks.indices.map { index in
+				let block = blocks[index]
 				var closesList = false
-				if case .listItem = blocks[index] {
+				if case .listItem = block {
 					if index + 1 < blocks.count, case .listItem = blocks[index + 1] {} else { closesList = true }
 				}
-				return (blocks[index], index == 0, closesList)
+				let styled: AttributedString? = switch block {
+				case .blockquote(_, let text), .listItem(_, _, let text), .paragraph(_, let text):
+					Self.styledInlineAttributedString(text)
+				default:
+					nil
+				}
+				return Row(block: block, styledText: styled, isFirst: index == 0, closesList: closesList)
 			}
 			source = markdown
 		}
 		return rows
 	}
+
+	/// Renders inline Markdown strictly within Lichen's 3-colour, one-face, zero-faux-synthesis rules:
+	/// - Links stay Ink + underline (never system blue).
+	/// - Inline code renders in Muted.
+	/// - Emphasis and strong emphasis render as plain Kozo (there is no italic or bold, and none is faked).
+	private static func styledInlineAttributedString(_ raw: String) -> AttributedString? {
+		guard var attributed = try? AttributedString(
+			markdown: raw,
+			options: AttributedString.MarkdownParsingOptions(
+				interpretedSyntax: .inlineOnlyPreservingWhitespace
+			)
+		) else {
+			return nil
+		}
+
+		for run in attributed.runs {
+			let range = run.range
+			attributed[range].font = .kozo
+			if run.inlinePresentationIntent?.contains(.code) == true {
+				attributed[range].foregroundColor = Color(.muted)
+			}
+			// Clear presentation intent so SwiftUI never synthesizes faux bold/italic on Kozo.
+			attributed[range].inlinePresentationIntent = nil
+
+			if run.link != nil {
+				attributed[range].foregroundColor = Color(.ink)
+				attributed[range].underlineStyle = .single
+			}
+		}
+
+		return attributed
+	}
 }
 
 private struct MarkdownBlockRow: View {
-	let block: MarkdownBlock
-	/// The article's first line sits level with the title, so a heading there takes no space above.
-	let isFirst: Bool
-	let closesList: Bool
+	let row: ParsedMarkdown.Row
+
+	private func inlineText(_ raw: String) -> Text {
+		if let styled = row.styledText {
+			Text(styled)
+		} else {
+			Text(verbatim: raw).font(.kozo)
+		}
+	}
 
 	var body: some View {
-		switch block {
+		switch row.block {
 		case .heading(_, _, let text):
 			Text(verbatim: text)
 				.font(.kozo)
 				.foregroundStyle(Color(.ink))
 				.gridLines(.kozo)
-				.padding(.top, isFirst ? 0 : LichenMetrics.kozoLineHeight)
-				.padding(.bottom, LichenMetrics.kozoLineHeight)
+				.padding(.top, row.isFirst ? 0 : LichenMetrics.kozoRowHeight)
+				.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 		case .blockquote(_, let text):
-			styledInlineText(text)
+			inlineText(text)
 				.foregroundStyle(Color(.ink))
 				.gridLines(.kozo)
 				.padding(.leading, 2 * LichenMetrics.kozoCellWidth)
-				.padding(.bottom, LichenMetrics.kozoLineHeight)
+				.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 		case .code(_, let text):
 			ScrollView(.horizontal, showsIndicators: false) {
@@ -267,7 +322,7 @@ private struct MarkdownBlockRow: View {
 					.foregroundStyle(Color(.muted))
 					.gridLines(.kozo)
 			}
-			.padding(.bottom, LichenMetrics.kozoLineHeight)
+			.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 		case .image(_, let url, let alt):
 			VStack(alignment: .leading, spacing: 6) {
@@ -288,60 +343,28 @@ private struct MarkdownBlockRow: View {
 						.foregroundStyle(Color(.muted))
 				}
 			}
-			.padding(.bottom, LichenMetrics.kozoLineHeight)
+			.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 		case .listItem(_, let marker, let text):
 			HStack(alignment: .firstTextBaseline, spacing: LichenMetrics.kozoCellWidth) {
 				Text(verbatim: marker)
 					.font(.kozo)
 					.foregroundStyle(Color(.muted))
-				styledInlineText(text)
+				inlineText(text)
 					.foregroundStyle(Color(.ink))
 					.gridLines(.kozo)
 			}
-			.padding(.bottom, closesList ? LichenMetrics.kozoLineHeight : 0)
+			.padding(.bottom, row.closesList ? LichenMetrics.kozoRowHeight : LichenMetrics.kozoParagraphSpacing)
 
 		case .thematicBreak:
 			Color.clear
-				.frame(height: LichenMetrics.kozoLineHeight)
+				.frame(height: LichenMetrics.kozoRowHeight)
 
 		case .paragraph(_, let text):
-			styledInlineText(text)
+			inlineText(text)
 				.foregroundStyle(Color(.ink))
 				.gridLines(.kozo)
-				.padding(.bottom, LichenMetrics.kozoLineHeight)
+				.padding(.bottom, LichenMetrics.kozoRowHeight)
 		}
-	}
-
-	/// Renders inline Markdown strictly within Lichen's 3-colour, one-face, zero-faux-synthesis rules:
-	/// - Links stay Ink + underline (never system blue).
-	/// - Inline code renders in Muted.
-	/// - Emphasis and strong emphasis render as plain Kozo (there is no italic or bold, and none is faked).
-	private func styledInlineText(_ raw: String) -> Text {
-		guard var attributed = try? AttributedString(
-			markdown: raw,
-			options: AttributedString.MarkdownParsingOptions(
-				interpretedSyntax: .inlineOnlyPreservingWhitespace
-			)
-		) else {
-			return Text(verbatim: raw).font(.kozo)
-		}
-
-		for run in attributed.runs {
-			let range = run.range
-			attributed[range].font = .kozo
-			if run.inlinePresentationIntent?.contains(.code) == true {
-				attributed[range].foregroundColor = Color(.muted)
-			}
-			// Clear presentation intent so SwiftUI never synthesizes faux bold/italic on Kozo.
-			attributed[range].inlinePresentationIntent = nil
-
-			if run.link != nil {
-				attributed[range].foregroundColor = Color(.ink)
-				attributed[range].underlineStyle = .single
-			}
-		}
-
-		return Text(attributed)
 	}
 }

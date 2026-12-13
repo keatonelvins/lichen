@@ -140,8 +140,8 @@ struct KeysSheetView: View {
 						.font(.kozo)
 						.foregroundStyle(Color(.muted))
 				}
-				.frame(minHeight: LichenMetrics.kozoLineHeight)
-				.padding(.bottom, 24)
+				.frame(minHeight: LichenMetrics.kozoRowHeight)
+				.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 				ForEach(groups) { group in
 					VStack(alignment: .leading, spacing: 0) {
@@ -151,7 +151,7 @@ struct KeysSheetView: View {
 						} body: {
 							Color.clear.frame(height: 1)
 						}
-						.frame(minHeight: LichenMetrics.kozoLineHeight)
+						.frame(minHeight: LichenMetrics.kozoRowHeight)
 
 						ForEach(group.entries, id: \.key) { item in
 							SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack, compactMeta: .after) {
@@ -163,10 +163,10 @@ struct KeysSheetView: View {
 									.font(.kozo)
 									.foregroundStyle(Color(.muted))
 							}
-							.frame(minHeight: LichenMetrics.kozoLineHeight)
+							.frame(minHeight: LichenMetrics.kozoRowHeight)
 						}
 					}
-					.padding(.bottom, 24)
+					.padding(.bottom, LichenMetrics.kozoRowHeight)
 				}
 			}
 			.padding(.top, LichenMetrics.topSilence)
