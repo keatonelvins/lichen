@@ -801,6 +801,9 @@ final class LichenUITextView: UITextView {
 	private let readingTapDelegate = ReadingTapDelegate()
 
 	private var measured: (width: CGFloat, height: CGFloat)?
+	/// What has happened to the text since it was last measured.
+	private enum Change { case none, typed, other }
+	private var change = Change.other
 
 	override init(frame: CGRect, textContainer: NSTextContainer?) {
 		super.init(frame: frame, textContainer: textContainer)
@@ -815,14 +818,33 @@ final class LichenUITextView: UITextView {
 	}
 
 	@objc private func textStorageDidEdit() {
-		measured = nil
+		// Typing: a single edit that only adds a little text.
+		let added = textStorage.changeInLength
+		let onlyAdds = textStorage.editedMask.contains(.editedCharacters) && textStorage.editedRange.length == added
+		change = change == .none && onlyAdds && (1...64).contains(added) ? .typed : .other
 	}
 
 	/// The text's height at `width`. `UITextView.sizeThatFits` lays the whole note out again on every call,
-	/// and SwiftUI asks after every save and sync as well as every keystroke, so the answer is kept
-	/// until the text or the width changes.
+	/// and SwiftUI asks after every save and sync as well as every keystroke. So the last answer is kept
+	/// while nothing changes, and typed text is measured from the layout TextKit 2 already holds. Anything
+	/// else goes to UIKit: after deletions or several edits in a row TextKit 2's own measure can be wrong.
 	func computedContentHeight(forWidth width: CGFloat) -> CGFloat {
-		if let measured, measured.width == width { return measured.height }
+		defer { change = .none }
+		if let measured, measured.width == width {
+			if change == .none { return measured.height }
+			if change == .typed, textContainer.size.width == width,
+			   let textLayoutManager, let content = textLayoutManager.textContentManager
+			{
+				textLayoutManager.ensureLayout(for: content.documentRange)
+				let height = ceil(textLayoutManager.usageBoundsForTextContainer.height)
+				// UIKit keeps the container as tall as the view, and text is laid out only as far as it
+				// reaches. Within two rows of its bottom the text may run past it, so ask UIKit.
+				if height <= textContainer.size.height - 2 * LichenMetrics.kozoRowHeight {
+					self.measured = (width, height)
+					return height
+				}
+			}
+		}
 		let height = ceil(sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
 		measured = (width, height)
 		return height
