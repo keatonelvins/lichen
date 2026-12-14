@@ -23,6 +23,20 @@ extension NSTextLayoutManager {
 	}
 }
 
+/// The server refuses a body past this size, and the app would then drop the edit. So an edit that
+/// would grow a note past it is refused where it is typed or pasted.
+enum NoteBodyLimit {
+	static let maxUTF8Bytes = 1_500_000
+
+	static func allows(_ text: String, replacing range: NSRange, with replacement: String) -> Bool {
+		let old = text as NSString
+		// A UTF-16 unit is at most 3 UTF-8 bytes, so ordinary notes pass without being measured.
+		guard (old.length - range.length + (replacement as NSString).length) * 3 > maxUTF8Bytes else { return true }
+		let bytes = old.replacingCharacters(in: range, with: replacement).utf8.count
+		return bytes <= maxUTF8Bytes || bytes <= text.utf8.count
+	}
+}
+
 /// Computes the minimal UTF-16 replacement range `(range, replacement)` to transform `old` into `new`
 /// so in-place remote sync updates can be applied through the native `UndoManager` without resetting
 /// undo history or jumping the caret.
@@ -307,6 +321,14 @@ struct PlainTextEditor: NSViewRepresentable {
 
 		func textDidEndEditing(_ notification: Notification) {
 			onBlur()
+		}
+
+		func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+			guard !isProgrammaticUpdate, let replacementString,
+				  !NoteBodyLimit.allows(textView.string, replacing: range, with: replacementString)
+			else { return true }
+			NSSound.beep()
+			return false
 		}
 
 		func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -773,7 +795,7 @@ struct PlainTextEditor: UIViewRepresentable {
 				textView.insertText("  ")
 				return false
 			}
-			return true
+			return NoteBodyLimit.allows(textView.text, replacing: range, with: text)
 		}
 	}
 }
