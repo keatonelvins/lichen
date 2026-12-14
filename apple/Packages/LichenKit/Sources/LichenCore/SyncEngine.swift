@@ -26,7 +26,7 @@ public actor SyncEngine {
 	private var didResolveInbox = false
 	private let extractArticle: ArticleExtractor?
 	private var api: LichenAPI?
-	private var isSyncing = false
+	public private(set) var isSyncing = false
 	private var syncRequestedWhileRunning = false
 	private var lastSyncFailedOffline = false
 	private var lastSyncUnauthorized = false

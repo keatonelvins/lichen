@@ -278,7 +278,39 @@ final class AppModel {
 		flushActiveBufferIfDirty()
 		pollTask?.cancel()
 		pollTask = nil
+		syncBeforeSuspension()
 	}
+
+	/// iOS suspends the app moments after it leaves the screen, often before the debounced sync fires.
+	/// Hold it awake for one sync, so an edit never waits for the next launch to reach the server.
+	private func syncBeforeSuspension() {
+		#if os(iOS)
+		guard backgroundSync == .invalid else { return }
+		let task = UIApplication.shared.beginBackgroundTask { [weak self] in
+			self?.endBackgroundSync()
+		}
+		backgroundSync = task
+		Task {
+			await syncNow()
+			// A sync already under way returns at once and sends this edit on its next round: wait for it.
+			while await syncEngine.isSyncing {
+				try? await Task.sleep(for: .milliseconds(200))
+			}
+			if backgroundSync == task {
+				endBackgroundSync()
+			}
+		}
+		#endif
+	}
+
+	#if os(iOS)
+	@ObservationIgnored private var backgroundSync = UIBackgroundTaskIdentifier.invalid
+
+	private func endBackgroundSync() {
+		UIApplication.shared.endBackgroundTask(backgroundSync)
+		backgroundSync = .invalid
+	}
+	#endif
 
 	private func startForegroundPolling() {
 		pollTask?.cancel()
