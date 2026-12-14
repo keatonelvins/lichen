@@ -32,7 +32,8 @@ final class MacKeyboardController {
 
 	private func isEditingText() -> Bool {
 		guard let responder = NSApp.keyWindow?.firstResponder else { return false }
-		return responder is NSTextView || responder is NSTextField
+		// Selecting in a Cut focuses its reader, which takes no typing: the reading keys stay live.
+		return (responder is NSTextView && !(responder is ReaderNSTextView)) || responder is NSTextField
 	}
 
 	private func hasActiveIMEComposition() -> Bool {

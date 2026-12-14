@@ -551,6 +551,31 @@ struct AppModelTests {
 	}
 
 	@Test
+	func `reader keeps prose in one selectable run, split only by code and images`() throws {
+		let md = "# Title\n\nOne\n\n---\n\n- a\n- b\n\n```\ncode\n```\n\nTwo"
+		let segments = MarkdownSegment.segments(for: MarkdownBlock.parse(md))
+		#expect(segments.count == 3)
+		guard case .prose(_, let text, let top, let bottom) = segments[0] else {
+			Issue.record("Expected a prose run first")
+			return
+		}
+		#expect(text.string == "Title\nOne\n– a\n– b")
+		#expect(top == 0)
+		#expect(bottom == LichenMetrics.kozoRowHeight)
+		// The rule after "One" is space in the run, not a break in it.
+		let one = try #require(text.attribute(.paragraphStyle, at: 6, effectiveRange: nil) as? NSParagraphStyle)
+		#expect(one.paragraphSpacing == 2 * LichenMetrics.kozoRowHeight)
+		let item = try #require(text.attribute(.paragraphStyle, at: 10, effectiveRange: nil) as? NSParagraphStyle)
+		#expect(item.paragraphSpacing == LichenMetrics.kozoParagraphSpacing)
+		#expect(item.headIndent == 2 * LichenMetrics.kozoCellWidth)
+		// Copying puts a blank line wherever the reader shows a gap, and leaves list items adjacent.
+		#expect(text.textWithParagraphGaps == "Title\n\nOne\n\n– a\n– b")
+		#expect(text.attributedSubstring(from: NSRange(location: 0, length: 6)).textWithParagraphGaps == "Title\n")
+		if case .code(_, "code") = segments[1] {} else { Issue.record("Expected the code block second") }
+		if case .prose(_, let rest, _, _) = segments[2] { #expect(rest.string == "Two") } else { Issue.record("Expected a prose run last") }
+	}
+
+	@Test
 	func `cmd-J flushes unflushed edits from previous note and preserves lazy stub on back-forward`() async throws {
 		let model = try makeIsolatedModel()
 		let db = model.database

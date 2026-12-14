@@ -206,8 +206,8 @@ struct MarkdownReaderView: View {
 		// Plain VStack: MarkdownReaderView sits inside SpineTracks on macOS, where a nested
 		// LazyVStack breaks scroll-viewport height estimation and loads rows piecemeal.
 		VStack(alignment: .leading, spacing: 0) {
-			ForEach(parsed.rows(for: markdown)) { row in
-				MarkdownBlockRow(row: row)
+			ForEach(parsed.segments(for: markdown)) { segment in
+				MarkdownSegmentView(segment: segment)
 			}
 		}
 		.frame(maxWidth: .infinity, alignment: .leading)
@@ -217,103 +217,155 @@ struct MarkdownReaderView: View {
 	}
 }
 
-/// Parses an article and its inline Markdown once, and again only when its text changes, however often a parent re-creates the reader.
-private final class ParsedMarkdown {
-	struct Row: Identifiable {
-		let block: MarkdownBlock
-		let styledText: AttributedString?
-		/// The article's first line sits level with the title, so a heading there takes no space above.
-		let isFirst: Bool
-		let closesList: Bool
+/// What the reader stacks: prose runs in a text view each, so a selection can cross their paragraphs, and
+/// between them the blocks a text view can't hold as they are (code scrolls sideways, images load late).
+enum MarkdownSegment: Identifiable {
+	/// `top` and `bottom` are the space around the run; the space between its paragraphs is in `text`.
+	case prose(id: Int, text: NSAttributedString, top: CGFloat, bottom: CGFloat)
+	case code(id: Int, text: String)
+	case image(id: Int, url: URL, alt: String)
+	case space(id: Int)
 
-		var id: Int { block.id }
-	}
-
-	private var source: String?
-	private var rows: [Row] = []
-
-	func rows(for markdown: String) -> [Row] {
-		if source != markdown {
-			let blocks = MarkdownBlock.parse(markdown)
-			rows = blocks.indices.map { index in
-				let block = blocks[index]
-				var closesList = false
-				if case .listItem = block {
-					if index + 1 < blocks.count, case .listItem = blocks[index + 1] {} else { closesList = true }
-				}
-				let styled: AttributedString? = switch block {
-				case .blockquote(_, let text), .listItem(_, _, let text), .paragraph(_, let text):
-					Self.styledInlineAttributedString(text)
-				default:
-					nil
-				}
-				return Row(block: block, styledText: styled, isFirst: index == 0, closesList: closesList)
-			}
-			source = markdown
+	var id: Int {
+		switch self {
+		case .prose(let id, _, _, _), .code(let id, _), .image(let id, _, _), .space(let id): id
 		}
-		return rows
 	}
 
-	/// Renders inline Markdown strictly within Lichen's 3-colour, one-face, zero-faux-synthesis rules:
-	/// - Links stay Ink + underline (never system blue).
+	static func segments(for blocks: [MarkdownBlock]) -> [MarkdownSegment] {
+		var segments: [MarkdownSegment] = []
+		var run: [Paragraph] = []
+		func closeRun() {
+			guard let first = run.first, let last = run.last else { return }
+			let text = NSMutableAttributedString()
+			for (index, paragraph) in run.enumerated() {
+				let isLast = index == run.count - 1
+				let style = NSMutableParagraphStyle()
+				style.minimumLineHeight = LichenMetrics.kozoLineHeight
+				style.maximumLineHeight = LichenMetrics.kozoLineHeight
+				style.firstLineHeadIndent = paragraph.indent
+				style.headIndent = paragraph.indent + paragraph.hang
+				style.paragraphSpacing = isLast ? 0 : paragraph.below + run[index + 1].above
+				let start = text.length
+				text.append(paragraph.text)
+				if !isLast { text.append(plain("\n")) }
+				text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: start, length: text.length - start))
+			}
+			segments.append(.prose(id: first.id, text: text, top: first.above, bottom: last.below))
+			run = []
+		}
+
+		let row = LichenMetrics.kozoRowHeight
+		let cell = LichenMetrics.kozoCellWidth
+		for (index, block) in blocks.enumerated() {
+			switch block {
+			case .heading(let id, _, let text):
+				// The article's first line sits level with the title, so a heading there takes no space above.
+				run.append(Paragraph(id: id, text: plain(text), above: index == 0 ? 0 : row, below: row))
+			case .paragraph(let id, let text):
+				run.append(Paragraph(id: id, text: inline(text), below: row))
+			case .blockquote(let id, let text):
+				run.append(Paragraph(id: id, text: inline(text), indent: 2 * cell, below: row))
+			case .listItem(let id, let marker, let text):
+				var closesList = true
+				if index + 1 < blocks.count, case .listItem = blocks[index + 1] { closesList = false }
+				// Kozo is monospaced: the marker and its space are whole cells, and wrapped lines hang past them.
+				let item = plain(marker + " ", color: .muted)
+				item.append(inline(text))
+				run.append(Paragraph(
+					id: id,
+					text: item,
+					hang: CGFloat(marker.count + 1) * cell,
+					below: closesList ? row : LichenMetrics.kozoParagraphSpacing
+				))
+			case .thematicBreak(let id):
+				if run.isEmpty {
+					segments.append(.space(id: id))
+				} else {
+					run[run.count - 1].below += row
+				}
+			case .code(let id, let text):
+				closeRun()
+				segments.append(.code(id: id, text: text))
+			case .image(let id, let url, let alt):
+				closeRun()
+				segments.append(.image(id: id, url: url, alt: alt))
+			}
+		}
+		closeRun()
+		return segments
+	}
+
+	private struct Paragraph {
+		let id: Int
+		let text: NSMutableAttributedString
+		var indent: CGFloat = 0
+		/// How far wrapped lines sit past the first one.
+		var hang: CGFloat = 0
+		var above: CGFloat = 0
+		var below: CGFloat
+	}
+
+	#if os(macOS)
+	private typealias PlatformColor = NSColor
+	#else
+	private typealias PlatformColor = UIColor
+	#endif
+
+	private static func attributes(color: ColorResource) -> [NSAttributedString.Key: Any] {
+		[.font: Typeface.kozo.platformFont(size: LichenMetrics.kozoSize), .foregroundColor: PlatformColor(resource: color)]
+	}
+
+	private static func plain(_ text: String, color: ColorResource = .ink) -> NSMutableAttributedString {
+		NSMutableAttributedString(string: text, attributes: attributes(color: color))
+	}
+
+	/// Renders inline Markdown strictly within Lichen's 3-colour, one-face rules:
+	/// - Links stay Ink + underline (the text view's link style; never system blue).
 	/// - Inline code renders in Muted.
 	/// - Emphasis and strong emphasis render as plain Kozo (there is no italic or bold, and none is faked).
-	private static func styledInlineAttributedString(_ raw: String) -> AttributedString? {
-		guard var attributed = try? AttributedString(
+	private static func inline(_ raw: String) -> NSMutableAttributedString {
+		guard let parsed = try? AttributedString(
 			markdown: raw,
 			options: AttributedString.MarkdownParsingOptions(
 				interpretedSyntax: .inlineOnlyPreservingWhitespace
 			)
 		) else {
-			return nil
+			return plain(raw)
 		}
-
-		for run in attributed.runs {
-			let range = run.range
-			attributed[range].font = .kozo
-			if run.inlinePresentationIntent?.contains(.code) == true {
-				attributed[range].foregroundColor = Color(.muted)
-			}
-			// Clear presentation intent so SwiftUI never synthesizes faux bold/italic on Kozo.
-			attributed[range].inlinePresentationIntent = nil
-
-			if run.link != nil {
-				attributed[range].foregroundColor = Color(.ink)
-				attributed[range].underlineStyle = .single
-			}
+		let result = NSMutableAttributedString()
+		for run in parsed.runs {
+			var attributes = attributes(color: run.inlinePresentationIntent?.contains(.code) == true ? .muted : .ink)
+			attributes[.link] = run.link
+			result.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
 		}
-
-		return attributed
+		return result
 	}
 }
 
-private struct MarkdownBlockRow: View {
-	let row: ParsedMarkdown.Row
+/// Parses an article and its inline Markdown once, and again only when its text changes, however often a parent re-creates the reader.
+private final class ParsedMarkdown {
+	private var source: String?
+	private var segments: [MarkdownSegment] = []
 
-	private func inlineText(_ raw: String) -> Text {
-		if let styled = row.styledText {
-			Text(styled)
-		} else {
-			Text(verbatim: raw).font(.kozo)
+	func segments(for markdown: String) -> [MarkdownSegment] {
+		if source != markdown {
+			segments = MarkdownSegment.segments(for: MarkdownBlock.parse(markdown))
+			source = markdown
 		}
+		return segments
 	}
+}
+
+private struct MarkdownSegmentView: View {
+	let segment: MarkdownSegment
 
 	var body: some View {
-		switch row.block {
-		case .heading(_, _, let text):
-			Text(verbatim: text)
-				.font(.kozo)
-				.foregroundStyle(Color(.ink))
-				.gridLines(.kozo)
-				.padding(.top, row.isFirst ? 0 : LichenMetrics.kozoRowHeight)
-				.padding(.bottom, LichenMetrics.kozoRowHeight)
-
-		case .blockquote(_, let text):
-			inlineText(text)
-				.foregroundStyle(Color(.ink))
-				.gridLines(.kozo)
-				.padding(.leading, 2 * LichenMetrics.kozoCellWidth)
-				.padding(.bottom, LichenMetrics.kozoRowHeight)
+		switch segment {
+		case .prose(_, let text, let top, let bottom):
+			ReaderTextView(text: text)
+				.padding(.top, top)
+				.padding(.bottom, bottom)
 
 		case .code(_, let text):
 			ScrollView(.horizontal, showsIndicators: false) {
@@ -345,26 +397,9 @@ private struct MarkdownBlockRow: View {
 			}
 			.padding(.bottom, LichenMetrics.kozoRowHeight)
 
-		case .listItem(_, let marker, let text):
-			HStack(alignment: .firstTextBaseline, spacing: LichenMetrics.kozoCellWidth) {
-				Text(verbatim: marker)
-					.font(.kozo)
-					.foregroundStyle(Color(.muted))
-				inlineText(text)
-					.foregroundStyle(Color(.ink))
-					.gridLines(.kozo)
-			}
-			.padding(.bottom, row.closesList ? LichenMetrics.kozoRowHeight : LichenMetrics.kozoParagraphSpacing)
-
-		case .thematicBreak:
+		case .space:
 			Color.clear
 				.frame(height: LichenMetrics.kozoRowHeight)
-
-		case .paragraph(_, let text):
-			inlineText(text)
-				.foregroundStyle(Color(.ink))
-				.gridLines(.kozo)
-				.padding(.bottom, LichenMetrics.kozoRowHeight)
 		}
 	}
 }
