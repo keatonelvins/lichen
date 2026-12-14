@@ -706,8 +706,7 @@ struct PlainTextEditor: UIViewRepresentable {
 	func sizeThatFits(_ proposal: ProposedViewSize, uiView: LichenUITextView, context: Context) -> CGSize? {
 		let fallbackWidth = uiView.window?.bounds.width ?? 393
 		let width = proposal.width ?? max(280, fallbackWidth - 40)
-		let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-		return CGSize(width: width, height: max(360, fitting.height + 120))
+		return CGSize(width: width, height: max(360, uiView.computedContentHeight(forWidth: width) + 120))
 	}
 
 	private func applyTypography(to textView: LichenUITextView) {
@@ -800,6 +799,34 @@ final class LichenUITextView: UITextView {
 	private var linkCache: (text: String, links: [NoteLink]) = ("", [])
 	private let readingTap = UITapGestureRecognizer()
 	private let readingTapDelegate = ReadingTapDelegate()
+
+	private var measured: (width: CGFloat, height: CGFloat)?
+
+	override init(frame: CGRect, textContainer: NSTextContainer?) {
+		super.init(frame: frame, textContainer: textContainer)
+		NotificationCenter.default.addObserver(
+			self, selector: #selector(textStorageDidEdit), name: NSTextStorage.didProcessEditingNotification, object: textStorage
+		)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) {
+		fatalError("init(coder:) is not supported")
+	}
+
+	@objc private func textStorageDidEdit() {
+		measured = nil
+	}
+
+	/// The text's height at `width`. `UITextView.sizeThatFits` lays the whole note out again on every call,
+	/// and SwiftUI asks after every save and sync as well as every keystroke, so the answer is kept
+	/// until the text or the width changes.
+	func computedContentHeight(forWidth width: CGFloat) -> CGFloat {
+		if let measured, measured.width == width { return measured.height }
+		let height = ceil(sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+		measured = (width, height)
+		return height
+	}
 
 	override func didMoveToWindow() {
 		super.didMoveToWindow()
