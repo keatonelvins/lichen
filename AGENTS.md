@@ -4,7 +4,7 @@ Personal notes, journal, and reading (Cuts) app — live at https://lichen.keato
 
 ## Layout & tooling
 
-- `worker/` — Cloudflare Worker + single SQLite Durable Object (`cf dev`, `cf build`, `cf deploy --secrets-file ~/.config/lichen/worker-secrets.env`). Storage and sync only: no `nodejs_compat` and no server-side web fetching (Workers Free 10 ms CPU budget).
+- `worker/` — Cloudflare Worker + single SQLite Durable Object (`cf dev`, `cf build`, `cf deploy --secrets-file ~/.config/lichen/worker-secrets.env`). Storage and sync only: no `nodejs_compat` and no server-side web fetching (Workers Free 10 ms CPU budget). `worker/scripts/backup.sh` copies the whole database to `~/Backups/lichen` nightly on `tock` (launchd job beside it).
 - `cli/` — `lichen` CLI (`vp pack && vp install -g ~/ws/lichen/cli`; run `lichen --help` for commands/exit codes; auth lives in `~/.config/lichen/config.json`).
 - `apple/` — SwiftUI multiplatform (macOS/iOS 26+) + Share Extension + `Packages/LichenKit` (`GRDB` + TextKit 2). Edit `apple/project.yml` and run `xcodegen generate` rather than editing the generated `.xcodeproj`.
 - Bundled font: `Kozo-Regular.ttf` from `~/ws/kozo/fonts/`.
