@@ -243,6 +243,8 @@ enum MarkdownSegment: Identifiable {
 				let style = NSMutableParagraphStyle()
 				style.minimumLineHeight = LichenMetrics.kozoLineHeight
 				style.maximumLineHeight = LichenMetrics.kozoLineHeight
+				// Breaks lines as SwiftUI's `Text` did: no lone last word, Korean kept whole.
+				style.lineBreakStrategy = .standard
 				style.firstLineHeadIndent = paragraph.indent
 				style.headIndent = paragraph.indent + paragraph.hang
 				style.paragraphSpacing = isLast ? 0 : paragraph.below + run[index + 1].above

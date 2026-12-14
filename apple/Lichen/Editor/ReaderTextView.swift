@@ -48,6 +48,7 @@ struct ReaderTextView: NSViewRepresentable {
 		textView.isVerticallyResizable = false
 		textView.autoresizingMask = [.width]
 		textView.displaysLinkToolTips = false
+		textView.writingToolsBehavior = .none
 		textView.linkTextAttributes = [
 			.foregroundColor: NSColor(resource: .ink),
 			.underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -59,7 +60,7 @@ struct ReaderTextView: NSViewRepresentable {
 	func updateNSView(_ textView: ReaderNSTextView, context: Context) {
 		guard context.coordinator.text !== text else { return }
 		context.coordinator.text = text
-		textView.textStorage?.setAttributedString(text)
+		textView.show(text)
 		textView.invalidateIntrinsicContentSize()
 	}
 
@@ -74,6 +75,15 @@ struct ReaderTextView: NSViewRepresentable {
 }
 
 final class ReaderNSTextView: LichenTextView {
+	/// Heights already measured, by width. SwiftUI asks at two widths, twice each, on every layout
+	/// pass, and switching widths lays the whole run out again.
+	private var heights: [CGFloat: CGFloat] = [:]
+
+	func show(_ text: NSAttributedString) {
+		textStorage?.setAttributedString(text)
+		heights = [:]
+	}
+
 	/// Nothing to undo here, and `⌘Z` must not reach the window's undo manager through a blurred reader.
 	override var undoManager: UndoManager? { nil }
 
@@ -105,12 +115,15 @@ final class ReaderNSTextView: LichenTextView {
 	}
 
 	func contentHeight(forWidth width: CGFloat) -> CGFloat {
+		if let height = heights[width] { return height }
 		guard let textLayoutManager, let contentManager = textLayoutManager.textContentManager else { return 0 }
 		if let container = textContainer, container.containerSize.width != width {
 			container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
 		}
 		textLayoutManager.ensureLayout(for: contentManager.documentRange)
-		return ceil(textLayoutManager.usageBoundsForTextContainer.height)
+		let height = ceil(textLayoutManager.usageBoundsForTextContainer.height)
+		heights[width] = height
+		return height
 	}
 }
 
@@ -134,6 +147,7 @@ struct ReaderTextView: UIViewRepresentable {
 		textView.textContainerInset = .zero
 		textView.textContainer.lineFragmentPadding = 0
 		textView.tintColor = UIColor(resource: .ink)
+		textView.writingToolsBehavior = .none
 		textView.linkTextAttributes = [
 			.foregroundColor: UIColor(resource: .ink),
 			.underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -151,8 +165,7 @@ struct ReaderTextView: UIViewRepresentable {
 
 	func sizeThatFits(_ proposal: ProposedViewSize, uiView: ReaderUITextView, context: Context) -> CGSize? {
 		guard let width = proposal.width else { return nil }
-		let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-		return CGSize(width: width, height: fitting.height)
+		return CGSize(width: width, height: uiView.contentHeight(forWidth: width))
 	}
 
 	final class Coordinator {
@@ -161,6 +174,20 @@ struct ReaderTextView: UIViewRepresentable {
 }
 
 final class ReaderUITextView: UITextView {
+	/// Heights already measured, by width: `sizeThatFits` lays the whole run out again on every call.
+	private var heights: [CGFloat: CGFloat] = [:]
+
+	override var attributedText: NSAttributedString! {
+		didSet { heights = [:] }
+	}
+
+	func contentHeight(forWidth width: CGFloat) -> CGFloat {
+		if let height = heights[width] { return height }
+		let height = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+		heights[width] = height
+		return height
+	}
+
 	override func copy(_ sender: Any?) {
 		guard selectedRange.length > 0 else { return }
 		UIPasteboard.general.string = attributedText.attributedSubstring(from: selectedRange).textWithParagraphGaps
