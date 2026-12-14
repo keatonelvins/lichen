@@ -29,7 +29,8 @@ public enum NoteLinks {
 			let range = trimmingTrailingPunctuation(match.range, in: ns)
 			let written = ns.substring(with: range)
 			if !isSpelledOut(written), looksLikeFilename(written) { continue }
-			let url = range == match.range ? detected : URL(string: written.contains("://") ? written : "https://\(written)")
+			// A link written without a scheme opens over https, whichever scheme the detector guessed.
+			let url = !written.contains("://") ? URL(string: "https://\(written)") : range == match.range ? detected : URL(string: written)
 			guard let url else { continue }
 			links.append(NoteLink(range: range, url: url, shortRange: shortRange(of: written, at: range.location, url: url)))
 		}
