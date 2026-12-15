@@ -85,7 +85,7 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 
 	func applicationWillFinishLaunching(_ notification: Notification) {
 		let store = preloader.wait()
-		let model = AppModel(preloaded: store, deferCredentialsLoad: true)
+		let model = AppModel(preloaded: store, deferCredentialsLoad: true, noteSessions: .onDisk())
 		self.model = model
 
 		if !pendingURLs.isEmpty {
@@ -158,6 +158,14 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 		model?.flushActiveBufferIfDirty()
 	}
 
+	func windowDidBecomeKey(_ notification: Notification) {
+		model?.noteSessions?.isWindowActive = true
+	}
+
+	func windowDidResignKey(_ notification: Notification) {
+		model?.noteSessions?.isWindowActive = false
+	}
+
 	func application(_ application: NSApplication, open urls: [URL]) {
 		if let model {
 			for url in urls {
@@ -189,6 +197,7 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 	func applicationWillTerminate(_ notification: Notification) {
 		keyboardController?.uninstall()
 		model?.flushActiveBufferIfDirty()
+		model?.noteSessions?.isWindowActive = false
 	}
 
 	// MARK: - Appearance Sync

@@ -84,6 +84,7 @@ final class AppModel {
 	let database: LichenDatabase
 	let keychain: KeychainStore
 	let syncEngine: SyncEngine
+	let noteSessions: NoteSessionLog?
 	private let extractArticle: ArticleExtractor
 
 	// Lightweight cached list summaries (never pulls full Cut/note bodies on reload)
@@ -191,7 +192,8 @@ final class AppModel {
 		keychain: KeychainStore = .shared,
 		api: LichenAPI? = nil,
 		deferCredentialsLoad: Bool = false,
-		extractArticle: @escaping ArticleExtractor = { url in try await WebArticleExtractor.extract(from: url) }
+		extractArticle: @escaping ArticleExtractor = { url in try await WebArticleExtractor.extract(from: url) },
+		noteSessions: NoteSessionLog? = nil
 	) {
 		let store = preloaded ?? database.map { PreloadedStore(database: $0) } ?? .loadOnDisk()
 		if let initError = store.databaseInitError {
@@ -202,6 +204,7 @@ final class AppModel {
 		self.keychain = keychain
 		self.extractArticle = extractArticle
 		self.syncEngine = SyncEngine(database: store.database, extractArticle: extractArticle)
+		self.noteSessions = noteSessions
 
 		let savedAppearance = UserDefaults.standard.string(forKey: Self.appearanceDefaultsKey)
 			.flatMap(AppAppearance.init(rawValue:)) ?? .system
@@ -534,6 +537,7 @@ final class AppModel {
 	}
 
 	private func syncActiveEntities(for route: Route) {
+		defer { noteSessions?.show(activeNote) }
 		activeNote = nil
 		isBufferDirty = false
 		isTitleDirty = false
@@ -833,6 +837,7 @@ final class AppModel {
 	func updateEditorTitle(_ newTitle: String) {
 		let clean = newTitle.replacingOccurrences(of: "\n", with: " ")
 		guard clean != editorTitle, var note = activeNote, !note.isDeleted else { return }
+		noteSessions?.recordEdit(from: editorTitle, to: clean)
 		editorTitle = clean
 		note.title = clean
 		note.updatedAt = LichenDate.iso8601Now()
@@ -850,6 +855,7 @@ final class AppModel {
 
 	func updateEditorBody(_ newBody: String) {
 		guard newBody != editorBody, activeNote != nil, activeNote?.isDeleted == false else { return }
+		noteSessions?.recordEdit(from: editorBody, to: newBody)
 		editorBody = newBody
 		isBufferDirty = true
 		Task { await syncEngine.setOpenDirtyNote(id: activeNote?.id) }
