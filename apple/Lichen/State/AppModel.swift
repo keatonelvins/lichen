@@ -243,6 +243,9 @@ final class AppModel {
 
 	/// Called at launch and on every return to the foreground.
 	func onSceneActive() {
+		#if os(iOS)
+		noteSessions?.isWindowActive = true
+		#endif
 		rebuildRelativeTimeLabels()
 		startForegroundPolling()
 		if credentialsDeferred {
@@ -278,6 +281,9 @@ final class AppModel {
 	}
 
 	func onSceneInactive() {
+		#if os(iOS)
+		noteSessions?.isWindowActive = false
+		#endif
 		flushActiveBufferIfDirty()
 		pollTask?.cancel()
 		pollTask = nil
@@ -298,6 +304,9 @@ final class AppModel {
 			// A sync already under way returns at once and sends this edit on its next round: wait for it.
 			while await syncEngine.isSyncing {
 				try? await Task.sleep(for: .milliseconds(200))
+			}
+			if let api, let sessions = noteSessions?.recent() {
+				try? await api.putNoteSessions(sessions)
 			}
 			if backgroundSync == task {
 				endBackgroundSync()

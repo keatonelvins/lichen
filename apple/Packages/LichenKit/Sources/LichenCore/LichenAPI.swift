@@ -99,6 +99,10 @@ public struct LichenAPI: Sendable {
 		return try await http.send(path: "/history/\(encoded)")
 	}
 
+	public func putNoteSessions(_ body: Data) async throws {
+		_ = try await http.sendRaw(path: "/sessions", method: "PUT", body: body)
+	}
+
 	/// Saves an article that was already extracted on this device as a Cut.
 	/// Returns `nil` when the server had already applied this `mutationID` and the Cut has since been purged.
 	public func saveCut(

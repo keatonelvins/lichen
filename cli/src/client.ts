@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
 	NoteRecord,
 	NoteRevisionRecord,
+	NoteSession,
 	NoteSpace,
 	NoteSummary,
 	SearchResult,
@@ -99,6 +100,11 @@ export class LichenClient {
 		const qs = space ? `?space=${encodeURIComponent(space)}` : "";
 		const res = await this.request<{ notes: NoteSummary[] }>(`/notes${qs}`);
 		return res.notes;
+	}
+
+	async getSessions(): Promise<NoteSession[]> {
+		const res = await this.request<{ sessions: NoteSession[] }>("/sessions");
+		return res.sessions;
 	}
 
 	async search(query: string, space?: NoteSpace, limit?: number): Promise<SearchResult[]> {

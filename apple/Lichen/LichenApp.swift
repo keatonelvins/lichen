@@ -397,7 +397,7 @@ import UIKit
 
 @main
 struct LichenApp: App {
-	@State private var model = AppModel(deferCredentialsLoad: true)
+	@State private var model = AppModel(deferCredentialsLoad: true, noteSessions: .onDisk())
 	@Environment(\.scenePhase) private var scenePhase
 
 	var body: some Scene {

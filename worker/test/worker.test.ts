@@ -43,6 +43,27 @@ describe("auth and health", () => {
 	});
 });
 
+describe("note sessions", () => {
+	it("keeps only the phone's latest log", async () => {
+		const line = {
+			note: "01N1",
+			space: "note",
+			start: "2026-12-15T21:00:00.000Z",
+			end: "2026-12-15T21:02:00.000Z",
+			inserted: 12,
+			deleted: 0,
+		};
+		const read = async () => (await api("/sessions")).json();
+		expect(await read()).toEqual({ sessions: [] });
+
+		const put = (body: unknown) => api("/sessions", { method: "PUT", body: JSON.stringify(body) });
+		expect((await put({ sessions: [line] })).status).toBe(200);
+		expect((await put({ sessions: [line, { ...line, note: "01N2" }] })).status).toBe(200);
+		expect((await put({})).status).toBe(400);
+		expect(await read()).toEqual({ sessions: [line, { ...line, note: "01N2" }] });
+	});
+});
+
 describe("sync engine, validation, idempotency, and later-write-wins history", () => {
 	it("isolates malformed mutations without poisoning valid siblings in a /sync batch", async () => {
 		const res = await api("/sync", {

@@ -48,6 +48,12 @@ final class NoteSessionLog {
 		current?.deleted += diff.range.length
 	}
 
+	/// About the last month on a phone, as the body of `PUT /sessions`.
+	func recent(_ count: Int = 200) -> Data? {
+		guard let log = try? String(contentsOf: fileURL, encoding: .utf8) else { return nil }
+		return Data("{\"sessions\":[\(log.split(separator: "\n").suffix(count).joined(separator: ","))]}".utf8)
+	}
+
 	private func begin() {
 		guard isWindowActive, let front else { return }
 		current = Session(note: front.id, space: front.space, start: LichenDate.iso8601Now())

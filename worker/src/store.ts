@@ -11,6 +11,7 @@ import type {
 	NotePutInput,
 	NoteRecord,
 	NoteRevisionRecord,
+	NoteSession,
 	NoteSpace,
 	NoteSummary,
 	NoteUpsertMutation,
@@ -1263,5 +1264,13 @@ export class LichenStore extends DurableObject<Env> {
 			)
 			.toArray();
 		return { note: stripInternalNote(row), revisions };
+	}
+
+	async putSessions(sessions: NoteSession[]): Promise<void> {
+		this.ctx.storage.kv.put("sessions", sessions);
+	}
+
+	async getSessions(): Promise<NoteSession[]> {
+		return this.ctx.storage.kv.get<NoteSession[]>("sessions") ?? [];
 	}
 }

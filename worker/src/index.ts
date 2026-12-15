@@ -123,6 +123,19 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 		return jsonResponse(response);
 	}
 
+	// ---- Note sessions: the phone's latest log, replaced whole each time ----
+	if (path === "/sessions" && method === "PUT") {
+		const { sessions } = await readJsonBody<{ sessions?: unknown }>(request);
+		if (!Array.isArray(sessions)) {
+			throw new HttpError("Missing sessions", 400);
+		}
+		await store.putSessions(sessions);
+		return jsonResponse({ ok: true });
+	}
+	if (path === "/sessions" && method === "GET") {
+		return jsonResponse({ sessions: await store.getSessions() });
+	}
+
 	// ---- Notes ----
 	if (method === "GET" && path === "/notes") {
 		const space = parseSpaceParam(url.searchParams.get("space"));

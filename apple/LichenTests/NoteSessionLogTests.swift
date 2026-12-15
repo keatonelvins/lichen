@@ -38,6 +38,20 @@ struct NoteSessionLogTests {
 	}
 
 	@Test
+	func `sends only the latest lines`() throws {
+		defer { try? FileManager.default.removeItem(at: log.fileURL) }
+		#expect(log.recent() == nil)
+		log.isWindowActive = true
+		for id in ["N1", "N2", "N3"] {
+			log.show(Note(id: id, slug: id, space: .note, title: "", body: ""))
+		}
+		log.isWindowActive = false
+
+		let sent = try JSONDecoder().decode([String: [Line]].self, from: #require(log.recent(2)))
+		#expect(sent["sessions"]?.map(\.note) == ["N2", "N3"])
+	}
+
+	@Test
 	func `opening a note is not typing`() async throws {
 		defer { try? FileManager.default.removeItem(at: log.fileURL) }
 		let db = try LichenDatabase.inMemory()

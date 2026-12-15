@@ -247,6 +247,21 @@ describe("CLI command dispatch, config permissions, and paginated sync export", 
 		expect(statSync(join(cfgRoot, "lichen")).mode & 0o777).toBe(0o700);
 	});
 
+	it("prints the phone's note sessions as jsonl", async () => {
+		const lines: string[] = [];
+		const sessions = [{ note: "01N1" }, { note: "01N2" }];
+		const code = await runCli(["sessions"], {
+			env: { LICHEN_URL: "https://lichen.test", LICHEN_TOKEN: "t" },
+			stdout: (text) => lines.push(text),
+			fetchFn: async (input) => {
+				expect(new URL(input instanceof Request ? input.url : input).pathname).toBe("/sessions");
+				return Response.json({ sessions });
+			},
+		});
+		expect(code).toBe(0);
+		expect(lines.join("")).toBe('{"note":"01N1"}\n{"note":"01N2"}\n');
+	});
+
 	it("dispatches ls, search, read, write, append, cut, history, and multi-page sync export", async () => {
 		const exportDir = makeTempDir();
 		const calls: Array<{ method: string; path: string; body: unknown }> = [];

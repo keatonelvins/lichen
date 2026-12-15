@@ -25,6 +25,7 @@ usage:
   lichen replace [--json] <note> <old> <new>      old must appear exactly once
   lichen cut <url> [--title <title>] [--json]     fetches and extracts on this machine
   lichen history <note> [--rev N] [--json]
+  lichen sessions                                 recent note sessions on the phone, as jsonl
   lichen export <dir> [--force-empty-prune] [--json]
   lichen auth [--url <url>] [--token <token> | --token-stdin] [--json]
 
@@ -52,6 +53,7 @@ const KNOWN_COMMANDS = new Set([
 	"replace",
 	"cut",
 	"history",
+	"sessions",
 	"export",
 	"auth",
 	"help",
@@ -578,6 +580,17 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 				for (const r of history.revisions) {
 					out(`rev ${String(r.rev).padEnd(4)}  ${r.source.padEnd(8)}  ${r.created_at}  ${r.id}\n`);
 				}
+				return 0;
+			}
+
+			case "sessions": {
+				const { flags } = parseCommandArgs(rest, { booleans: new Set(), values: new Set() });
+				if (flags.get("help") === true) {
+					out(HELP);
+					return 0;
+				}
+				const client = makeClient(env, io.fetchFn);
+				for (const s of await client.getSessions()) out(`${JSON.stringify(s)}\n`);
 				return 0;
 			}
 

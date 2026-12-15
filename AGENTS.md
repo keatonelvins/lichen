@@ -25,7 +25,7 @@ Personal notes, journal, and reading (Cuts) app — live at https://lichen.keato
 - **On-device Cut extraction:** clients extract articles with `kepano/defuddle` (`cli/` via Node + `linkedom`, `apple/` via an offscreen non-persistent `WKWebView`); keep both pinned to the same `defuddle` version (`cli/package.json` and `LichenShared/Resources/`).
 - **One live Cut per canonical URL:** re-clipping overwrites in place (a `link_only` fallback never replaces an extracted Cut); Google Docs extract via `/mobilebasic`.
 - **Share Extension isolation:** never open the GRDB DB from the extension (avoids iOS `0xDEAD10cc` crashes) — talk HTTPS + App Group `inbox/` through `LichenShared` only.
-- **Note session log:** the Mac app appends `note-sessions.jsonl` beside the database for desoup: ids, times, and typed counts.
+- **Note session log:** both apps append `note-sessions.jsonl` beside the database for desoup: ids, times, and typed counts. The iPhone app sends its last 200 lines after the sync it already does when you leave it, and `lichen sessions` prints them.
 
 ## Rough edges & roadmap
 

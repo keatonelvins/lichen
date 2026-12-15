@@ -119,6 +119,16 @@ export interface MutationResult {
 	error?: string;
 }
 
+/** Which note was in front on the phone, and how much was typed. */
+export interface NoteSession {
+	note: string;
+	space: NoteSpace;
+	start: string;
+	end: string;
+	inserted: number;
+	deleted: number;
+}
+
 export interface SyncChange {
 	entity: "note";
 	rev: number;
