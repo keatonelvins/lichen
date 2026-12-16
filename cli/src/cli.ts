@@ -590,7 +590,9 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					return 0;
 				}
 				const client = makeClient(env, io.fetchFn);
-				for (const s of await client.getSessions()) out(`${JSON.stringify(s)}\n`);
+				const [sessions, notes] = await Promise.all([client.getSessions(), client.listNotes()]);
+				const titles = new Map(notes.map((n) => [n.id, n.title]));
+				for (const s of sessions) out(`${JSON.stringify({ title: titles.get(s.note), ...s })}\n`);
 				return 0;
 			}
 
