@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { cutSummary, replaceUnique, runCli } from "../src/cli.ts";
-import { clipUrl, googleDocTextUrl } from "../src/extract.ts";
+import { clipUrl, extractArticleFromHtml, googleDocTextUrl } from "../src/extract.ts";
 import { safeFetchText, validateExternalUrl } from "../src/fetch-safe.ts";
 
 const tempDirs: string[] = [];
@@ -74,6 +74,47 @@ describe("fetch-safe and extraction", () => {
 		expect(extracted.title).toBe("Calm Tools");
 		expect(extracted.author).toBe("Ada");
 		expect(extracted.body_md).toContain("Plain text writing");
+	});
+
+	it("keeps plain text as it is", async () => {
+		const text = "# Notes\n\n- one\n- two\n\nif a<b then c";
+		const { title, body_md } = await clipUrl("https://example.com/my-notes.md", {
+			fetchFn: async () => new Response(text, { headers: { "Content-Type": "text/plain" } }),
+		});
+		expect(title).toBe("my notes");
+		expect(body_md).toBe(text);
+	});
+
+	it("decodes a page in the charset its header or meta tag names", async () => {
+		const page = (meta: string) =>
+			Buffer.from(
+				`<html><head>${meta}</head><body><p>Un café très bon</p></body></html>`,
+				"latin1",
+			);
+		for (const [type, meta] of [
+			["text/html; charset=windows-1252", ""],
+			["text/html", "<meta charset='windows-1252'>"],
+		] as const) {
+			const { body_md } = await clipUrl("https://example.com/cafe", {
+				fetchFn: async () => new Response(page(meta), { headers: { "Content-Type": type } }),
+			});
+			expect(body_md).toBe("Un café très bon");
+		}
+	});
+
+	it("leaves the published date as the page wrote it", async () => {
+		const { published_at } = await extractArticleFromHtml(
+			"<html><head><meta property='article:published_time' content='March 5, 2024'></head><body><p>Words</p></body></html>",
+			"https://example.com/dated",
+		);
+		expect(published_at).toBe("March 5, 2024");
+	});
+
+	it("gives up on a page that takes too long to parse", async () => {
+		const html = `<html><body>${"<div>".repeat(1000)}<p>Words</p></body></html>`;
+		await expect(extractArticleFromHtml(html, "https://example.com/deep", 50)).rejects.toThrow(
+			/timed out/,
+		);
 	});
 
 	it("reads a Google Doc through its plain-HTML view and unwraps Google's redirect links", async () => {
@@ -170,7 +211,7 @@ describe("CLI command dispatch, config permissions, and paginated sync export", 
 			stdout: (s) => out.push(s),
 			stderr: (s) => err.push(s),
 		});
-		expect(badCmd).toBe(2);
+		expect(badCmd).toBe(1);
 		expect(err.join("")).toContain('Unknown command "bogus"');
 
 		out.length = 0;
@@ -375,7 +416,7 @@ describe("CLI command dispatch, config permissions, and paginated sync export", 
 		expect(await runCli(["cut", "https://example.com/essay", "--json"], io)).toBe(0);
 		expect(JSON.parse(out.join(""))).toMatchObject({ slug: "essay", replaced: true });
 
-		expect(await runCli(["history", "now", "--rev", "2"], io)).toBe(1);
+		expect(await runCli(["history", "now", "--rev", "2"], io)).toBe(3);
 		err.length = 0;
 		out.length = 0;
 		expect(await runCli(["history", "now", "--rev", "12"], io)).toBe(0);
@@ -523,8 +564,10 @@ describe("replace, preconditions, exit codes, and journal days", () => {
 		expect(err.join("")).toContain("not found");
 		err.length = 0;
 
-		// A trashed note is not silently restored by replace.
+		// A trashed note is not silently restored by replace, and read says where it is.
 		note.deleted_at = "2026-12-03T01:00:00Z";
+		expect(await runCli(["read", "todo"], io)).toBe(0);
+		expect(err.splice(0)).toEqual(['"todo" is in the trash\n']);
 		expect(await runCli(["replace", "todo", "brush pen", "pen"], io)).toBe(1);
 		expect(err.join("")).toContain("in the trash");
 		note.deleted_at = null;
@@ -595,7 +638,7 @@ describe("replace, preconditions, exit codes, and journal days", () => {
 		expect(err.join("")).toContain('Invalid date "2026-02-30"');
 		const writesBefore = puts().length;
 		expect(
-			await runCli(["write", "2026-11-30", "--space", "note"], { ...io, stdin: async () => "x" }),
+			await runCli(["write", "todo", "--space", "cut"], { ...io, stdin: async () => "x" }),
 		).toBe(1);
 		expect(puts()).toHaveLength(writesBefore);
 

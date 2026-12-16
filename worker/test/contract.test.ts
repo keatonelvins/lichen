@@ -6,9 +6,7 @@ import cutResponse from "./fixtures/cut-response.json";
 import syncRequest from "./fixtures/sync-request.json";
 import syncResponse from "./fixtures/sync-response.json";
 
-// The worker's half of the JSON contract with the Apple app. The request samples are what the app
-// really sends, and `LichenKitTests/ContractTests.swift` decodes the response samples with the app's
-// real types, so a renamed field fails one side or the other. Update both together.
+// `LichenKitTests/ContractTests.swift` checks the same samples from the app's side. Update both together.
 
 async function post(path: string, body: unknown): Promise<Response> {
 	return SELF.fetch(`https://lichen.test${path}`, {

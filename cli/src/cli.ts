@@ -21,7 +21,7 @@ usage:
   lichen search <query> [--space note|journal|cut] [--limit N] [--json]   limit defaults to 30, max 100
   lichen read <note> [--json]                     --json includes the rev
   lichen write <note> [--if-rev N | --new] [--title <title>]
-               [--space note|journal|cut] [--allow-empty] [--json] < body
+               [--allow-empty] [--json] < body
   lichen append [--json] <note> [text...]         reads text from stdin when none is given
   lichen replace [--json] <note> <old> <new>      old must appear exactly once
   lichen cut <url> [--title <title>] [--json]     fetches and extracts on this machine
@@ -38,27 +38,14 @@ replace with "" as <new> deletes the text, and its line break if it filled whole
 cut replaces the cut already saved from that url, and prints its opening lines to check
 append and replace take flags before <note>; after it, all but a leading -- is text
 
-exit codes: 1 error, 3 not found, 4 auth, 5 conflict (--if-rev, --new, or a busy replace)
+exit codes: 1 error, 3 no such note or rev, 4 auth, 5 conflict (--if-rev, --new, or a busy replace)
 
 env:
   LICHEN_URL     API origin (default https://lichen.keatonelvins.com)
   LICHEN_TOKEN   Bearer token (overrides ~/.config/lichen/config.json)
 `;
 
-const KNOWN_COMMANDS = new Set([
-	"ls",
-	"search",
-	"read",
-	"write",
-	"append",
-	"replace",
-	"cut",
-	"history",
-	"sessions",
-	"export",
-	"auth",
-	"help",
-]);
+const HELP_REQUESTED = new Error("help requested");
 
 interface FlagSpec {
 	booleans: ReadonlySet<string>;
@@ -85,7 +72,6 @@ type NoteTarget =
 	| { slug: string; journalDate?: undefined }
 	| { journalDate: string; slug?: undefined };
 
-/** `journal`, `journal:today`, `journal:yesterday`, `journal:YYYY-MM-DD`, and bare `YYYY-MM-DD` are journal days. */
 function resolveNoteArg(arg: string, now: Date): NoteTarget {
 	if (isIsoDate(arg)) return { journalDate: arg };
 	if (/^\d{4}-\d{2}-\d{2}$/.test(arg)) throw new Error(`Invalid date "${arg}"`);
@@ -114,10 +100,7 @@ function parseRev(value: string | undefined, flag: string): number | undefined {
 	return Number(value);
 }
 
-/**
- * Replace the one occurrence of `oldText` in `body`, failing when it is missing or appears more than
- * once. Deleting text that fills whole lines (`newText` empty) takes one adjacent line break with it.
- */
+/** Deleting text that fills whole lines (`newText` empty) takes one adjacent line break with it. */
 export function replaceUnique(body: string, oldText: string, newText: string): string {
 	const start = body.indexOf(oldText);
 	if (start === -1) throw new Error("Text to replace was not found");
@@ -141,7 +124,6 @@ export function replaceUnique(body: string, oldText: string, newText: string): s
 
 const REPLACE_ATTEMPTS = 3;
 
-/** Read, replace, and write back only if the note is still at the rev that was read; retry if it moved. */
 async function replaceInNote(
 	client: LichenClient,
 	key: string,
@@ -212,10 +194,7 @@ function parseCommandArgs(
 			positionals.push(...args.slice(i + 1));
 			break;
 		}
-		if (arg === "-h" || arg === "--help") {
-			flags.set("help", true);
-			continue;
-		}
+		if (arg === "-h" || arg === "--help") throw HELP_REQUESTED;
 		if (arg.startsWith("--")) {
 			const eq = arg.indexOf("=");
 			const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
@@ -279,11 +258,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 		return 0;
 	}
 
-	if (!KNOWN_COMMANDS.has(cmd)) {
-		err(`error: Unknown command "${cmd}". Run \`lichen --help\` for usage.\n`);
-		return 2;
-	}
-
 	const rest = argv.slice(1);
 
 	try {
@@ -292,10 +266,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 				booleans: new Set(["json", "token-stdin"]),
 				values: new Set(["url", "token"]),
 			});
-			if (flags.get("help") === true) {
-				out(HELP);
-				return 0;
-			}
 			if (positionals.length > 0) {
 				throw new Error("Usage: lichen auth [--url <url>] [--token <token> | --token-stdin]");
 			}
@@ -330,10 +300,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					booleans: new Set(["json"]),
 					values: new Set(["space"]),
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				if (positionals.length > 0) throw new Error("Usage: lichen ls [--space note|journal|cut]");
 				const space = parseSpace(flagString(flags, "space"));
 				const asJson = flags.get("json") === true;
@@ -356,10 +322,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					booleans: new Set(["json"]),
 					values: new Set(["space", "limit"]),
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				const query = positionals.join(" ").trim();
 				if (!query) {
 					throw new Error("Usage: lichen search <query> [--space note|journal|cut] [--limit N]");
@@ -392,10 +354,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					booleans: new Set(["json"]),
 					values: new Set(),
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				const arg = positionals[0];
 				if (!arg || positionals.length > 1) throw new Error("Usage: lichen read <note>");
 				const key = readKey(resolveNoteArg(arg, now()));
@@ -406,6 +364,7 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					out(`${JSON.stringify(note, null, 2)}\n`);
 					return 0;
 				}
+				if (note.deleted_at !== null) err(`"${arg}" is in the trash\n`);
 				out(note.body.endsWith("\n") || note.body.length === 0 ? note.body : `${note.body}\n`);
 				return 0;
 			}
@@ -413,12 +372,8 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 			case "write": {
 				const { flags, positionals } = parseCommandArgs(rest, {
 					booleans: new Set(["json", "allow-empty", "new"]),
-					values: new Set(["title", "space", "if-rev"]),
+					values: new Set(["title", "if-rev"]),
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				const arg = positionals[0];
 				if (!arg || positionals.length > 1) {
 					throw new Error(
@@ -430,10 +385,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 				const isNew = flags.get("new") === true;
 				if (ifRev !== undefined && isNew) throw new Error("Pass --if-rev or --new, not both");
 				const title = flagString(flags, "title");
-				const space = parseSpace(flagString(flags, "space"));
-				if (target.journalDate !== undefined && space !== undefined && space !== "journal") {
-					throw new Error(`"${arg}" is a journal day, so it can't take --space ${space}`);
-				}
 				const allowEmpty = flags.get("allow-empty") === true;
 				const asJson = flags.get("json") === true;
 
@@ -447,7 +398,7 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 				const note = await client.writeNote(journalDate ?? target.slug, {
 					body,
 					title,
-					space: journalDate !== undefined ? "journal" : space,
+					space: journalDate !== undefined ? "journal" : undefined,
 					if_rev: ifRev,
 					if_absent: isNew || undefined,
 				});
@@ -461,10 +412,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					values: new Set(),
 					stopAtFirstPositional: true,
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				const arg = positionals[0];
 				const fromStdin = positionals.length === 1 && !stdinIsTTY;
 				const text = (fromStdin ? await readIn() : positionals.slice(1).join(" ")).trim();
@@ -488,10 +435,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					values: new Set(),
 					stopAtFirstPositional: true,
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				const [arg, oldText, newText] = positionals;
 				if (
 					arg === undefined ||
@@ -515,10 +458,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					booleans: new Set(["json"]),
 					values: new Set(["title"]),
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				const url = positionals[0];
 				if (!url || positionals.length > 1) {
 					throw new Error("Usage: lichen cut <url> [--title <title>]");
@@ -547,10 +486,6 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					booleans: new Set(["json"]),
 					values: new Set(["rev"]),
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				const arg = positionals[0];
 				if (!arg || positionals.length > 1) {
 					throw new Error("Usage: lichen history <note> [--rev N] [--json]");
@@ -562,7 +497,9 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 				const history = await client.getHistory(key);
 				if (targetRevNum !== undefined) {
 					const matched = history.revisions.find((r) => r.rev === targetRevNum);
-					if (!matched) throw new Error(`Revision ${targetRevNum} not found for "${arg}"`);
+					if (!matched) {
+						throw new LichenApiError(`Revision ${targetRevNum} not found for "${arg}"`, 404);
+					}
 					if (asJson) {
 						out(`${JSON.stringify(matched, null, 2)}\n`);
 					} else {
@@ -585,11 +522,7 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 			}
 
 			case "sessions": {
-				const { flags } = parseCommandArgs(rest, { booleans: new Set(), values: new Set() });
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
+				parseCommandArgs(rest, { booleans: new Set(), values: new Set() });
 				const client = makeClient(env, io.fetchFn);
 				const [sessions, notes] = await Promise.all([client.getSessions(), client.listNotes()]);
 				const titles = new Map(notes.map((n) => [n.id, n.title]));
@@ -598,14 +531,10 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 			}
 
 			case "export": {
-				const { flags, positionals } = parseCommandArgs(rest, {
+				const { positionals } = parseCommandArgs(rest, {
 					booleans: new Set(),
 					values: new Set(),
 				});
-				if (flags.get("help") === true) {
-					out(HELP);
-					return 0;
-				}
 				const dir = positionals[0];
 				if (!dir || positionals.length > 1) throw new Error("Usage: lichen export <dir>");
 				const notes = await makeClient(env, io.fetchFn).allNotes();
@@ -619,9 +548,13 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 			}
 
 			default:
-				throw new Error(`Unknown command "${cmd}".`);
+				throw new Error(`Unknown command "${cmd}". Run \`lichen --help\` for usage.`);
 		}
 	} catch (error) {
+		if (error === HELP_REQUESTED) {
+			out(HELP);
+			return 0;
+		}
 		err(`error: ${error instanceof Error ? error.message : String(error)}\n`);
 		return exitCodeFor(error);
 	}

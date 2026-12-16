@@ -72,12 +72,6 @@ function exceedsBodyLimit(body: string): boolean {
 
 const BODY_TOO_LARGE = `Note body exceeds ${MAX_BODY_BYTES} byte limit`;
 
-function normalizeSlugForLookup(raw: string): string {
-	const trimmed = raw.trim();
-	if (isIsoDate(trimmed)) return trimmed;
-	return slugify(trimmed);
-}
-
 /** Why a `PUT /notes/:slug` precondition fails against the note it resolved to, or null if it holds. */
 function putPreconditionFailure(
 	idOrSlug: string,
@@ -97,12 +91,6 @@ function putPreconditionFailure(
 	return null;
 }
 
-/**
- * Compute bottom-appended body:
- * - No timestamp
- * - If last non-empty line starts with `- `, append `\n- <text>`
- * - Else append `\n\n<text>` (or `<text>` if empty)
- */
 export function computeAppendedBody(existingBody: string, rawText: string): string {
 	const text = rawText.replace(/\r\n/g, "\n").trim();
 	if (text.length === 0) return existingBody;
@@ -124,9 +112,6 @@ export function computeAppendedBody(existingBody: string, rawText: string): stri
 	return `${trimmedEnd}\n\n${text}`;
 }
 
-/**
- * Convert user query text into a safe SQLite FTS5 MATCH expression (prefix search on tokens).
- */
 export function buildFtsMatchQuery(raw: string): string | null {
 	const tokens = raw
 		.trim()
@@ -135,7 +120,7 @@ export function buildFtsMatchQuery(raw: string): string | null {
 		.filter((tok) => tok.length > 0 && /[\p{L}\p{N}]/u.test(tok));
 
 	if (tokens.length === 0) return null;
-	return tokens.map((tok) => `"${tok.replace(/"/g, '""')}"*`).join(" ");
+	return tokens.map((tok) => `"${tok}"*`).join(" ");
 }
 
 export class LichenStore extends DurableObject<Env> {
@@ -194,10 +179,6 @@ export class LichenStore extends DurableObject<Env> {
 		this.sql.exec("DELETE FROM applied_mutations WHERE created_at < ?", cutoff);
 	}
 
-	/**
-	 * Automatically purge trashed notes older than 1 year (365 days), keeping minimal synced
-	 * tombstones (`deleted_at` + `purged_at`) so offline devices drop them cleanly.
-	 */
 	private purgeExpiredTrash(nowMs: number): void {
 		const cutoffIso = new Date(nowMs - TRASH_RETENTION_DAYS * DAY_MS).toISOString();
 		const nowIso = new Date(nowMs).toISOString();
@@ -240,7 +221,7 @@ export class LichenStore extends DurableObject<Env> {
 
 	/** Tries the slug as written, then its normalized form. */
 	private getInternalNoteBySlug(slug: string): InternalNoteRow | null {
-		for (const candidate of new Set([slug, normalizeSlugForLookup(slug)])) {
+		for (const candidate of new Set([slug, slugify(slug)])) {
 			const row = this.sql
 				.exec<InternalNoteRow>(
 					`SELECT rowid, ${NOTE_COLS} FROM notes WHERE slug = ? AND deleted_at IS NULL`,
@@ -260,7 +241,7 @@ export class LichenStore extends DurableObject<Env> {
 		if (byId) return byId;
 		const liveBySlug = this.getInternalNoteBySlug(idOrSlug);
 		if (liveBySlug || !includeDeleted) return liveBySlug;
-		const normalized = normalizeSlugForLookup(idOrSlug);
+		const normalized = slugify(idOrSlug);
 		return (
 			this.sql
 				.exec<InternalNoteRow>(
@@ -467,8 +448,8 @@ export class LichenStore extends DurableObject<Env> {
 		const nowIso = new Date(nowMs).toISOString();
 		const source: MutationSource = m.source === "cli" ? "cli" : "app";
 
-		// Lookup rule: if an explicit `id` is supplied, ONLY match by `id` (never hijack another note by slug).
-		// Deterministic journal ids (`journal:YYYY-MM-DD`) also resolve by id so a purged journal row is found.
+		// An `id` never falls back to the slug, which could be another note's. A journal day resolves by id
+		// too, so a purged day is found.
 		const explicitId = typeof m.id === "string" && m.id.trim().length > 0 ? m.id.trim() : null;
 		const inferredSpace: NoteSpace | undefined =
 			m.space ?? (explicitId?.startsWith("journal:") ? "journal" : undefined);
@@ -502,7 +483,7 @@ export class LichenStore extends DurableObject<Env> {
 				space === "journal" && id.startsWith("journal:")
 					? id.slice("journal:".length)
 					: m.slug && m.slug.trim().length > 0
-						? normalizeSlugForLookup(m.slug)
+						? slugify(m.slug)
 						: slugify(title, space);
 			const body = (m.body ?? "").replace(/\r\n/g, "\n");
 
@@ -523,8 +504,8 @@ export class LichenStore extends DurableObject<Env> {
 			return noteResult(m, "applied", created);
 		}
 
-		// Permanently purged tombstones never resurrect from late edits.
-		// Only a fresh creation (`base_rev == null`) on a deterministic `journal:YYYY-MM-DD` id re-initializes the day.
+		// A late edit never brings a purged note back. Only a journal day can start over, from a write that
+		// never saw the old one (no `base_rev`).
 		if (existing.purged_at !== null) {
 			const isFreshJournalReinit =
 				existing.id.startsWith("journal:") && (m.base_rev === undefined || m.base_rev === null);
@@ -543,7 +524,7 @@ export class LichenStore extends DurableObject<Env> {
 			);
 		}
 
-		// Existing note update (delete vs edit -> edit wins and restores note).
+		// An edit to a trashed note restores it.
 		const wasDeleted = existing.deleted_at !== null;
 		const nextTitle = m.title !== undefined ? m.title : existing.title;
 		// A note's or Cut's slug follows its title, never a slug the client sends. A journal day keeps its
@@ -574,8 +555,7 @@ export class LichenStore extends DurableObject<Env> {
 			m.published_at === undefined &&
 			!m.snapshot_before;
 
-		// A late read-state toggle must never resurrect a trashed note, and neither must a body-face toggle an
-		// older build queued (its `font` is ignored, which leaves nothing to restore).
+		// A late read-state toggle must not restore a trashed note.
 		if (wasDeleted && carriesNoContent) {
 			return noteResult(m, "ignored", existing);
 		}
@@ -712,7 +692,7 @@ export class LichenStore extends DurableObject<Env> {
 		if (!existing) {
 			if (exceedsBodyLimit(appendText)) return fail(m, BODY_TOO_LARGE);
 			const id = targetId ?? newUlid(nowMs);
-			const rawSlug = targetSlug ? normalizeSlugForLookup(targetSlug) : slugify(id, targetSpace);
+			const rawSlug = targetSlug ? slugify(targetSlug) : slugify(id, targetSpace);
 			const title = targetSpace === "journal" ? rawSlug : (targetSlug ?? rawSlug);
 
 			const created = this.createNoteRow({
@@ -878,12 +858,7 @@ export class LichenStore extends DurableObject<Env> {
 		return this.ctx.storage.transactionSync(() => this.applyAndRead(mutation, nowMs));
 	}
 
-	/**
-	 * `PUT /notes/:slug`: resolve the note the way `getNote` does (live, then trashed; a journal day by
-	 * its deterministic id, whatever slug it holds), check the caller's precondition, and upsert, in one
-	 * transaction so no write lands between check and apply. A retried `mutation_id` skips the check,
-	 * so a write that already applied reads as a duplicate.
-	 */
+	/** A retried `mutation_id` skips the precondition, so a write that already applied reads as a duplicate. */
 	async putNote(
 		idOrSlug: string,
 		input: NotePutInput,
@@ -911,19 +886,13 @@ export class LichenStore extends DurableObject<Env> {
 					space: input.space,
 					title: input.title ?? (existing ? undefined : idOrSlug),
 					body: input.body,
-					base_rev: input.base_rev,
 				},
 				nowMs,
 			);
 		});
 	}
 
-	/**
-	 * `POST /cut`: one live Cut per source URL. Clipping a URL again overwrites its Cut in place
-	 * (same id; the replaced text is snapshotted to history; unread again when the text
-	 * changed) instead of adding a duplicate. A link-only clip never replaces a Cut. Lookup and
-	 * write share one transaction, so two clips of the same URL can't both create a Cut.
-	 */
+	/** Lookup and write share one transaction, so two clips of the same URL can't both create a Cut. */
 	async saveCut(input: CutInput, options?: { nowMs?: number }): Promise<CutWriteOutcome> {
 		const nowMs = options?.nowMs ?? Date.now();
 		const body = input.body.replace(/\r\n/g, "\n");
@@ -1003,10 +972,6 @@ export class LichenStore extends DurableObject<Env> {
 		return row && row.purged_at === null ? stripInternalNote(row) : null;
 	}
 
-	/**
-	 * Permanently purge a trashed note's content and revisions while keeping a minimal
-	 * synced tombstone (`deleted_at` + `purged_at`) so offline devices never resurrect it.
-	 */
 	async permanentDeleteNote(
 		idOrSlug: string,
 	): Promise<{ ok: true } | { ok: false; status: 400 | 404; error: string }> {

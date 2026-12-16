@@ -32,6 +32,7 @@ export function validateExternalUrl(rawUrl: string): URL {
 export interface SafeFetchResult {
 	status: number;
 	finalUrl: string;
+	isHtml: boolean;
 	text: string;
 }
 
@@ -99,6 +100,7 @@ export async function safeFetchText(
 		return {
 			status: response.status,
 			finalUrl: currentUrl.toString(),
+			isHtml: !/^text\/(?!html|xml)/i.test(contentType ?? ""),
 			text,
 		};
 	}
@@ -107,37 +109,22 @@ export async function safeFetchText(
 }
 
 async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
-	const contentLength = response.headers.get("Content-Length");
-	if (contentLength) {
-		const parsedLen = Number(contentLength);
-		if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
-			await response.body?.cancel();
+	const chunks: Uint8Array[] = [];
+	let totalBytes = 0;
+	for await (const chunk of response.body ?? []) {
+		totalBytes += chunk.byteLength;
+		if (totalBytes > maxBytes) {
 			throw new SafeFetchError(`Upstream response exceeds ${maxBytes} bytes`);
 		}
+		chunks.push(chunk);
 	}
-
-	if (!response.body) return "";
-
-	const reader = response.body.getReader();
-	const decoder = new TextDecoder("utf-8");
-	let totalBytes = 0;
-	const chunks: string[] = [];
-
+	const bytes = Buffer.concat(chunks);
+	const charset =
+		/charset=["']?([^"'\s;]+)/i.exec(response.headers.get("Content-Type") ?? "") ??
+		/<meta[^>]+charset=["']?([^"'\s;/>]+)/i.exec(bytes.toString("latin1", 0, 1024));
 	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (!value) continue;
-			totalBytes += value.byteLength;
-			if (totalBytes > maxBytes) {
-				await reader.cancel();
-				throw new SafeFetchError(`Upstream response exceeds ${maxBytes} bytes`);
-			}
-			chunks.push(decoder.decode(value, { stream: true }));
-		}
-		chunks.push(decoder.decode());
-		return chunks.join("");
-	} finally {
-		reader.releaseLock();
+		return new TextDecoder(charset?.[1]).decode(bytes);
+	} catch {
+		return new TextDecoder().decode(bytes); // a charset no browser knows either
 	}
 }

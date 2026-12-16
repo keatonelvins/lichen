@@ -65,18 +65,13 @@ export interface NoteAppendMutation {
 
 export type SyncMutation = NoteUpsertMutation | NoteDeleteMutation | NoteAppendMutation;
 
-/**
- * `PUT /notes/:slug`. `if_rev` (the note must be at exactly this rev) and `if_absent` (no live or
- * trashed note at this slug, or journal day when `space` is `journal`) are optional preconditions,
- * checked in the write's transaction.
- */
+/** `if_rev`: the note must be at exactly this rev. `if_absent`: no live or trashed note may hold the slug or day. */
 export interface NotePutInput {
 	mutation_id: string;
 	source: MutationSource;
 	title?: string;
 	body?: string;
 	space?: NoteSpace;
-	base_rev?: number | null;
 	if_rev?: number;
 	if_absent?: boolean;
 }
@@ -96,10 +91,7 @@ export interface CutInput {
 
 export type NoteWriteOutcome = { result: MutationResult; note?: NoteRecord | null };
 
-/**
- * `replaced`: this request matched a live Cut of the same URL and wrote over it. True even for an
- * identical re-clip, which writes nothing; false for a retried request.
- */
+/** `replaced` is also true for an identical re-clip, which writes nothing, and false for a retry. */
 export type CutWriteOutcome = NoteWriteOutcome & { replaced: boolean };
 
 /** A `PUT /notes/:slug` whose precondition failed; nothing was written. */

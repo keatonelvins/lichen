@@ -1,6 +1,4 @@
 export function initSchema(sql: SqlStorage): void {
-	sql.exec("PRAGMA foreign_keys = ON;");
-
 	sql.exec(`
 		CREATE TABLE IF NOT EXISTS sync_state (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -59,20 +57,5 @@ export function initSchema(sql: SqlStorage): void {
 		);
 		CREATE INDEX IF NOT EXISTS idx_note_revisions_note_created
 			ON note_revisions(note_id, created_at DESC);
-
-		DROP TABLE IF EXISTS note_rev_bodies;
-		DROP TABLE IF EXISTS events;
-		DROP TABLE IF EXISTS rss_items;
-		DROP TABLE IF EXISTS rss_seen_guids;
-		DROP TABLE IF EXISTS rss_feeds;
 	`);
-
-	const noteColumns = sql.exec<{ name: string }>("PRAGMA table_info(notes)").toArray();
-	if (!noteColumns.some((col) => col.name === "read_at")) {
-		sql.exec("ALTER TABLE notes ADD COLUMN read_at TEXT;");
-	}
-	// Every note is set in Kozo now, so the per-note body face is gone.
-	if (noteColumns.some((col) => col.name === "font")) {
-		sql.exec("ALTER TABLE notes DROP COLUMN font;");
-	}
 }

@@ -1,7 +1,6 @@
-import { runInDurableObject, SELF } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
-import { initSchema } from "../src/schema.ts";
 import type { NoteRecord, NoteRevisionRecord, SearchResult, SyncResponse } from "../src/types.ts";
 import { cutSourceUrl } from "../src/url.ts";
 
@@ -24,12 +23,8 @@ async function api(path: string, init?: RequestInit): Promise<Response> {
 	});
 }
 
-describe("auth and health", () => {
-	it("allows unauthenticated /health and rejects unauthorized requests", async () => {
-		const health = await SELF.fetch("https://lichen.test/health");
-		expect(health.status).toBe(200);
-		expect(await health.json()).toEqual({ ok: true });
-
+describe("auth", () => {
+	it("rejects unauthorized requests", async () => {
 		const unauth = await SELF.fetch("https://lichen.test/notes");
 		expect(unauth.status).toBe(401);
 
@@ -93,16 +88,6 @@ describe("sync engine, validation, idempotency, and later-write-wins history", (
 						title: "Good Sibling",
 						body: "survived batch",
 					},
-					{
-						// Builds from before notes were all Kozo still send a body face; it's ignored.
-						mutation_id: "m-legacy-font",
-						op: "note.upsert",
-						id: "01NOTE00000000000000009003",
-						space: "note",
-						title: "Old Build",
-						font: "bolex",
-						body: "still saved",
-					},
 				],
 			}),
 		});
@@ -111,12 +96,6 @@ describe("sync engine, validation, idempotency, and later-write-wins history", (
 		expect(data.results[0]?.status).toBe("error");
 		expect(data.results[1]?.status).toBe("error");
 		expect(data.results[2]?.status).toBe("applied");
-		expect(data.results[3]?.status).toBe("applied");
-		const legacy = (
-			(await (await api("/notes/01NOTE00000000000000009003")).json()) as { note: NoteRecord }
-		).note;
-		expect(legacy.body).toBe("still saved");
-		expect(legacy).not.toHaveProperty("font");
 
 		const survived = (
 			(await (await api("/notes/01NOTE00000000000000009002")).json()) as {
@@ -385,36 +364,6 @@ describe("sync engine, validation, idempotency, and later-write-wins history", (
 		expect((await api(`/notes/${id}`)).status).toBe(404);
 	});
 
-	it("never restores a trashed note for a body-face toggle an older build queued", async () => {
-		const store = exports.LichenStore.getByName("legacy-font-trash");
-		const id = "01LEGACYFONT00000000000001";
-		const created = await store.applyMutation({
-			mutation_id: "lf-1",
-			op: "note.upsert",
-			id,
-			space: "note",
-			title: "Face",
-			body: "words",
-		});
-		await store.applyMutation({
-			mutation_id: "lf-2",
-			op: "note.delete",
-			id,
-			base_rev: created.note?.rev,
-		});
-		// What a pre-Kozo build sends for `font bolex`; the Worker no longer knows the field.
-		const legacyToggle = {
-			mutation_id: "lf-3",
-			op: "note.upsert" as const,
-			id,
-			font: "bolex",
-			base_rev: created.note?.rev,
-		};
-		const late = await store.applyMutation(legacyToggle);
-		expect(late.result.status).toBe("ignored");
-		expect((await store.getNote(id))?.deleted_at).not.toBeNull();
-	});
-
 	it("keeps a note's place by last edit when it is trashed and restored unchanged", async () => {
 		const store = exports.LichenStore.getByName("trash-keeps-updated-at");
 		const t0 = Date.parse("2026-12-01T10:00:00.000Z");
@@ -587,6 +536,9 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		expect(await slugAfter({ id: "01FOLLOW", title: "2026-12-08" })).toBe("grants-2");
 		expect(await slugAfter({ id: "01FOLLOW", title: "日本" })).toBe("untitled");
 		expect(await slugAfter({ id: "01FOLLOW", title: "✨" })).toBe("untitled");
+		// Cutting to 80 characters must not leave the dash of a word break at the end.
+		const long = "a".repeat(79);
+		expect(await slugAfter({ id: "01FOLLOW", title: `${long} tail` })).toBe(long);
 		expect(
 			await slugAfter({ id: "journal:2026-12-01", space: "journal", title: "2026-12-01" }),
 		).toBe("2026-12-01");
@@ -607,7 +559,6 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		expect(first.status).toBe(201);
 		const { note } = (await first.json()) as { note: NoteRecord };
 		expect(note.space).toBe("cut");
-		expect(note).not.toHaveProperty("font");
 		expect(note.title).toBe("Quiet Computing");
 		expect(note.source_url).toBe("https://example.org/quiet-computing");
 		expect(note.author).toBe("Jane Doe");
@@ -870,9 +821,8 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		expect(afterRestore.find((r) => r.body === "A quick CLI tweak.")?.source).toBe("cli");
 		await clip("ch-3b", "cli", "Draft two.\n\nMore.");
 
-		// Only the author changed, then the same text arrives with Windows line breaks: no new
-		// history, and the Cut stays read. (Same writer as the last clip: a switch between the app
-		// and the CLI records a snapshot for any note.)
+		// Neither a new author nor Windows line breaks adds history or marks the Cut unread. The writer
+		// stays the same, since a switch between the app and the CLI always records a version.
 		const before = (await stub.getHistory(id))!.revisions.length;
 		const readAt = "2026-12-07T02:00:00.000Z";
 		await stub.applyMutation({
@@ -940,8 +890,7 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		expect(published.note.source_url).toBe("https://docs.google.com/document/d/e/2PACX-1vQabc/pub");
 	});
 
-	it("keeps purged tombstones dead, re-initializes purged journal dates, and records a conflict once", async () => {
-		// 1. Purged regular note rejects late upsert and append
+	it("ignores late edits and appends to a purged note", async () => {
 		const regularId = "01NOTE00000000000000000800";
 		const createRes = await api("/sync", {
 			method: "POST",
@@ -993,8 +942,9 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		expect(lateUpsert.results[0]?.status).toBe("ignored");
 		expect(lateUpsert.results[1]?.status).toBe("ignored");
 		expect((await api(`/notes/${regularId}`)).status).toBe(404);
+	});
 
-		// 2. Purged deterministic journal:YYYY-MM-DD cleanly re-initializes on fresh write/append without PK crash
+	it("starts a purged journal day over only from a write that never saw the old one", async () => {
 		const jDay = "2026-12-09";
 		const jId = `journal:${jDay}`;
 		const j1 = (await (
@@ -1014,7 +964,6 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		});
 		expect((await api(`/notes/${jId}?permanent=1`, { method: "DELETE" })).status).toBe(200);
 
-		// Stale edit onto purged journal is ignored, and retrying preserves original_status: "ignored"
 		const staleJournal = (await (
 			await api("/sync", {
 				method: "POST",
@@ -1055,29 +1004,33 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		expect(staleJournalRetry.results[0]?.status).toBe("duplicate");
 		expect(staleJournalRetry.results[0]?.original_status).toBe("ignored");
 
-		// Fresh write (no base_rev) re-initializes without 500 PK error
 		const freshJournal = await api(`/notes/${jDay}`, {
 			method: "PUT",
 			body: JSON.stringify({ space: "journal", title: jDay, body: "reborn", mutation_id: "pj-4" }),
 		});
 		expect(freshJournal.status).toBe(200);
 		expect(((await freshJournal.json()) as { note: NoteRecord }).note.body).toBe("reborn");
+	});
 
-		// Unversioned CLI PUT overwrites with a routine snapshot (not unprunable conflict)
-		const cliPut = await api(`/notes/${jDay}`, {
+	it("keeps the text an unversioned CLI write replaces as a version, not a conflict", async () => {
+		const day = "2026-12-11";
+		await api(`/notes/${day}`, {
 			method: "PUT",
-			body: JSON.stringify({ body: "cli rewrite", mutation_id: "pj-5" }),
+			body: JSON.stringify({ space: "journal", body: "first", mutation_id: "uv-1" }),
+		});
+		const cliPut = await api(`/notes/${day}`, {
+			method: "PUT",
+			body: JSON.stringify({ body: "cli rewrite", mutation_id: "uv-2" }),
 		});
 		expect(cliPut.status).toBe(200);
-		const cliHist = (await (await api(`/history/${jId}`)).json()) as {
+		const cliHist = (await (await api(`/history/journal:${day}`)).json()) as {
 			revisions: NoteRevisionRecord[];
 		};
-		expect(cliHist.revisions.some((r) => r.body === "reborn" && r.source !== "conflict")).toBe(
-			true,
-		);
+		expect(cliHist.revisions.some((r) => r.body === "first" && r.source !== "conflict")).toBe(true);
 		expect(cliHist.revisions.some((r) => r.source === "conflict")).toBe(false);
+	});
 
-		// 3. Explicit journal:id without space infers space = "journal"
+	it("infers the journal space from a journal id", async () => {
 		const stubSync = await api("/sync", {
 			method: "POST",
 			body: JSON.stringify({
@@ -1091,9 +1044,10 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 			(await (await api("/notes/journal:2026-12-10")).json()) as { note: NoteRecord }
 		).note;
 		expect(stubNote.space).toBe("journal");
+	});
 
-		// 4. Stale cross-source write records conflict once (no duplicate prevBody)
-		const stub = exports.LichenStore.getByName("primary");
+	it("saves one conflict copy of the text a stale write replaces", async () => {
+		const stub = exports.LichenStore.getByName("stale-writes");
 		const cid = "01NOTE00000000000000000801";
 		const day0 = Date.UTC(2025, 0, 1, 12, 0, 0);
 		const r0 = await stub.applyMutation(
@@ -1149,127 +1103,6 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		expect(
 			hist?.revisions.some((r) => r.source === "conflict" && r.title === "T0" && r.body === "B2"),
 		).toBe(true);
-	});
-
-	it("migrates a legacy pre-distill DO SQLite schema cleanly", async () => {
-		const stub = exports.LichenStore.getByName("legacy-migration-test");
-		await runInDurableObject(stub, async (_instance, state) => {
-			const sql = state.storage.sql;
-			sql.exec(`
-				DROP TABLE IF EXISTS note_revisions;
-				DROP TABLE IF EXISTS notes_fts;
-				DROP TABLE IF EXISTS notes;
-				CREATE TABLE notes (
-					id TEXT PRIMARY KEY, slug TEXT NOT NULL,
-					space TEXT NOT NULL CHECK (space IN ('note', 'journal', 'cut')),
-					title TEXT NOT NULL, font TEXT NOT NULL DEFAULT 'kozo',
-					body TEXT NOT NULL DEFAULT '', source_url TEXT, author TEXT, published_at TEXT,
-					conflict_rev_id TEXT, body_rev INTEGER NOT NULL DEFAULT 0,
-					rev INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-					deleted_at TEXT, purged_at TEXT
-				);
-				CREATE TABLE note_rev_bodies (note_id TEXT, rev INTEGER, body TEXT, PRIMARY KEY (note_id, rev));
-				CREATE TABLE note_revisions (
-					id TEXT PRIMARY KEY, note_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
-					source TEXT NOT NULL CHECK (source IN ('app', 'cli', 'conflict')),
-					base_rev INTEGER, rev INTEGER NOT NULL, created_at TEXT NOT NULL
-				);
-				CREATE TABLE events (id TEXT PRIMARY KEY, title TEXT NOT NULL);
-				CREATE TABLE rss_feeds (url TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '');
-				CREATE TABLE rss_items (id TEXT PRIMARY KEY, feed_url TEXT NOT NULL);
-				CREATE TABLE rss_seen_guids (feed_url TEXT NOT NULL, guid TEXT NOT NULL, PRIMARY KEY (feed_url, guid));
-				INSERT INTO notes (id, slug, space, title, font, body, conflict_rev_id, body_rev, rev, created_at, updated_at)
-				VALUES ('01LEGACY000000000000000001', 'legacy', 'note', 'Legacy', 'kozo', 'hello', 'old-rev', 1, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
-				UPDATE sync_state SET head_rev = 1 WHERE id = 1;
-			`);
-			initSchema(sql);
-			const tables = sql
-				.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
-				.toArray()
-				.map((r) => r.name);
-			expect(tables).not.toContain("events");
-			expect(tables).not.toContain("rss_feeds");
-			expect(tables).not.toContain("rss_items");
-			expect(tables).not.toContain("rss_seen_guids");
-			expect(tables).not.toContain("note_rev_bodies");
-		});
-
-		const readBack = await stub.getNote("legacy");
-		expect(readBack?.title).toBe("Legacy");
-		const updated = await stub.applyMutation({
-			mutation_id: "leg-1",
-			op: "note.upsert",
-			id: "01LEGACY000000000000000001",
-			body: "updated on migrated schema",
-			base_rev: 0,
-		});
-		expect(updated.result.status).toBe("applied");
-		const hist = await stub.getHistory("01LEGACY000000000000000001");
-		expect(hist?.revisions.some((r) => r.source === "conflict" && r.body === "hello")).toBe(true);
-		expect(readBack?.read_at).toBeNull();
-	});
-
-	it("drops the per-note font column from a live schema, keeping search on the same rows", async () => {
-		const stub = exports.LichenStore.getByName("font-drop-migration-test");
-		await runInDurableObject(stub, async (_instance, state) => {
-			const sql = state.storage.sql;
-			sql.exec(`
-				DELETE FROM notes_fts;
-				DROP TABLE notes;
-				CREATE TABLE notes (
-					id TEXT PRIMARY KEY,
-					slug TEXT NOT NULL,
-					space TEXT NOT NULL CHECK (space IN ('note', 'journal', 'cut')),
-					title TEXT NOT NULL,
-					font TEXT NOT NULL DEFAULT 'kozo' CHECK (font IN ('kozo', 'bolex')),
-					body TEXT NOT NULL DEFAULT '',
-					source_url TEXT,
-					author TEXT,
-					published_at TEXT,
-					read_at TEXT,
-					rev INTEGER NOT NULL,
-					created_at TEXT NOT NULL,
-					updated_at TEXT NOT NULL,
-					deleted_at TEXT,
-					purged_at TEXT
-				);
-				CREATE UNIQUE INDEX idx_notes_slug_live ON notes(slug) WHERE deleted_at IS NULL;
-				CREATE INDEX idx_notes_rev ON notes(rev);
-				CREATE INDEX idx_notes_space_updated ON notes(space, updated_at DESC) WHERE deleted_at IS NULL;
-				CREATE INDEX idx_notes_cut_source ON notes(source_url, updated_at DESC) WHERE space = 'cut' AND deleted_at IS NULL;
-				CREATE INDEX idx_notes_trash ON notes(deleted_at) WHERE deleted_at IS NOT NULL AND purged_at IS NULL;
-				-- Rowids with gaps, as a library with deleted rows has, so a renumbered table would mis-map search.
-				INSERT INTO notes (rowid, id, slug, space, title, font, body, rev, created_at, updated_at)
-				VALUES
-					(5, '01FONTDROP0000000000000001', 'plain', 'note', 'Plain', 'kozo', 'kestrel over the marsh', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
-					(9, '01FONTDROP0000000000000002', 'essay', 'cut', 'Essay', 'bolex', 'heron in the reeds', 2, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
-				INSERT INTO notes_fts (rowid, title, body) SELECT rowid, title, body FROM notes;
-				UPDATE sync_state SET head_rev = 2 WHERE id = 1;
-			`);
-			initSchema(sql);
-			const columns = sql
-				.exec<{ name: string }>("PRAGMA table_info(notes)")
-				.toArray()
-				.map((c) => c.name);
-			expect(columns).not.toContain("font");
-			// Running it again on the migrated table is a no-op.
-			initSchema(sql);
-		});
-
-		const essay = await stub.getNote("essay");
-		expect(essay?.body).toBe("heron in the reeds");
-		expect(essay).not.toHaveProperty("font");
-		const found = await stub.searchNotes("heron");
-		expect(found.map((r) => r.note.slug)).toEqual(["essay"]);
-		const edited = await stub.applyMutation({
-			mutation_id: "fd-1",
-			op: "note.upsert",
-			id: "01FONTDROP0000000000000001",
-			body: "kestrel and a wren",
-			base_rev: 1,
-		});
-		expect(edited.result.status).toBe("applied");
-		expect((await stub.searchNotes("wren")).map((r) => r.note.slug)).toEqual(["plain"]);
 	});
 
 	it("syncs read_at without bumping updated_at or history, and auto-purges trash after 1 year", async () => {

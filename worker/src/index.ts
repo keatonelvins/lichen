@@ -29,36 +29,12 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 async function readJsonBody<T>(request: Request): Promise<T> {
-	const contentLength = request.headers.get("Content-Length");
-	if (contentLength && Number(contentLength) > MAX_JSON_BODY_BYTES) {
+	// On a 413 the apps resend a sync batch one mutation at a time.
+	if (Number(request.headers.get("Content-Length")) > MAX_JSON_BODY_BYTES) {
 		throw new HttpError("Request body too large", 413);
 	}
-	if (!request.body) {
-		throw new HttpError("Expected JSON request body", 400);
-	}
-	const reader = request.body.getReader();
-	const decoder = new TextDecoder("utf-8");
-	let total = 0;
-	const chunks: string[] = [];
 	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (!value) continue;
-			total += value.byteLength;
-			if (total > MAX_JSON_BODY_BYTES) {
-				await reader.cancel();
-				throw new HttpError("Request body too large", 413);
-			}
-			chunks.push(decoder.decode(value, { stream: true }));
-		}
-		chunks.push(decoder.decode());
-	} finally {
-		reader.releaseLock();
-	}
-	const raw = chunks.join("");
-	try {
-		return JSON.parse(raw) as T;
+		return await request.json<T>();
 	} catch {
 		throw new HttpError("Invalid JSON body", 400);
 	}
@@ -80,7 +56,8 @@ function requireCutSourceUrl(raw: unknown, field: string): string {
 }
 
 function optionalString(raw: unknown): string | null {
-	return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+	// A page's title can hold escape sequences that a terminal would run when `lichen ls` prints it.
+	return typeof raw === "string" ? raw.replace(/\p{Cc}+/gu, " ").trim() || null : null;
 }
 
 function parseSpaceParam(value: string | null): NoteSpace | undefined {
@@ -102,10 +79,6 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 	const method = request.method.toUpperCase();
 	const path = url.pathname.replace(/\/+$/, "") || "/";
 
-	if (method === "GET" && path === "/health") {
-		return jsonResponse({ ok: true });
-	}
-
 	const authorized = await verifyBearerToken(request.headers.get("Authorization"), env.AUTH_TOKEN);
 	if (!authorized) {
 		return jsonResponse({ error: "Unauthorized" }, 401);
@@ -113,7 +86,6 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 
 	const store = getStore(ctx);
 
-	// ---- Sync ----
 	if (method === "POST" && path === "/sync") {
 		const body = await readJsonBody<SyncRequest>(request);
 		if (body.v !== 1) {
@@ -123,7 +95,7 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 		return jsonResponse(response);
 	}
 
-	// ---- Note sessions: the phone's latest log, replaced whole each time ----
+	// The phone's latest log, replaced whole each time.
 	if (path === "/sessions" && method === "PUT") {
 		const { sessions } = await readJsonBody<{ sessions?: unknown }>(request);
 		if (!Array.isArray(sessions)) {
@@ -136,7 +108,6 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 		return jsonResponse({ sessions: await store.getSessions() });
 	}
 
-	// ---- Notes ----
 	if (method === "GET" && path === "/notes") {
 		const space = parseSpaceParam(url.searchParams.get("space"));
 		const notes = await store.listNotes({ space });
@@ -155,10 +126,13 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 		if (typeof body.text !== "string" || body.text.trim().length === 0) {
 			throw new HttpError("Missing non-empty text", 400);
 		}
+		// By id where there is one, so appending to a trashed note restores it, as PUT does.
+		const existing = await store.getNote(slug);
 		const { result, note } = await store.applyMutation({
 			mutation_id: body.mutation_id ?? newUlid(),
 			op: "note.append",
 			source: body.source ?? "cli",
+			id: existing?.id,
 			slug,
 			journal_date: body.journal_date,
 			text: body.text,
@@ -182,7 +156,6 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 				title?: string;
 				body?: string;
 				space?: NoteSpace;
-				base_rev?: number | null;
 				if_rev?: number;
 				if_absent?: boolean;
 				mutation_id?: string;
@@ -197,14 +170,12 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 			if (body.if_rev !== undefined && body.if_absent) {
 				throw new HttpError("Pass if_rev or if_absent, not both", 400);
 			}
-			// A write without `base_rev` stays unversioned, so the store snapshots what it replaces.
 			const put = await store.putNote(idOrSlug, {
 				mutation_id: body.mutation_id ?? newUlid(),
 				source: body.source ?? "cli",
 				space: body.space,
 				title: body.title,
 				body: body.body,
-				base_rev: body.base_rev,
 				if_rev: body.if_rev,
 				if_absent: body.if_absent,
 			});
@@ -227,7 +198,6 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 		}
 	}
 
-	// ---- Search ----
 	if (method === "GET" && path === "/search") {
 		const q = url.searchParams.get("q") ?? "";
 		const space = parseSpaceParam(url.searchParams.get("space"));
@@ -240,7 +210,6 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 		return jsonResponse({ results });
 	}
 
-	// ---- History ----
 	const historyMatch = /^\/history\/([^/]+)$/.exec(path);
 	if (method === "GET" && historyMatch?.[1]) {
 		const idOrSlug = decodeSegment(historyMatch[1]);
@@ -249,9 +218,7 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 		return jsonResponse(history);
 	}
 
-	// ---- Cut (Web Clipper) ----
-	// Clients extract the article themselves (CLI: defuddle in Node; apps: defuddle in a
-	// WKWebView) and post clean Markdown. The Worker only stores it, one Cut per source URL.
+	// Clients fetch and extract the article; the Worker only stores it, one Cut per source URL.
 	if (method === "POST" && path === "/cut") {
 		const body = await readJsonBody<{
 			url?: string;

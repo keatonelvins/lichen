@@ -1,9 +1,6 @@
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/**
- * Cryptographically random ULID (26 Crockford Base32 chars: 10 time + 16 randomness).
- * Stateless so it never leaks mutable state across Worker isolate requests.
- */
+/** Not monotonic: that would keep state in the isolate between requests. */
 export function newUlid(nowMs: number = Date.now()): string {
 	let time = Math.max(0, Math.floor(nowMs));
 	const chars = Array.from<string>({ length: 26 });
@@ -32,9 +29,6 @@ export function newUlid(nowMs: number = Date.now()): string {
 	return chars.join("");
 }
 
-/**
- * Normalize a human title or slug candidate into a clean URL/CLI-safe lowercase slug.
- */
 export function slugify(input: string, fallbackPrefix = "note"): string {
 	return slugBase(input) || `${fallbackPrefix}-${newUlid().slice(-6).toLowerCase()}`;
 }
@@ -46,8 +40,9 @@ export function slugBase(input: string): string {
 		.replace(/[\u0300-\u036f]/g, "")
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-+|-+$/g, "")
-		.slice(0, 80);
+		.replace(/^-/, "")
+		.slice(0, 80)
+		.replace(/-$/, "");
 }
 
 export function isIsoDate(value: string): boolean {

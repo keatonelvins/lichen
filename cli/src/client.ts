@@ -161,10 +161,7 @@ export class LichenClient {
 		return res.note;
 	}
 
-	/**
-	 * Save an article that was already extracted on this machine as a Cut. Clipping a URL again
-	 * overwrites its Cut; `replaced` says this request did that.
-	 */
+	/** `replaced`: the URL already had a Cut, and this wrote over it. */
 	async cut(article: {
 		url: string;
 		title: string;
