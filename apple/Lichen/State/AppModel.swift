@@ -101,12 +101,6 @@ final class AppModel {
 	private(set) var navStack: [Route] = [.list(.note)]
 	private(set) var navIndex: Int = 0
 	private(set) var cursorIDs: [SpaceTab: String] = [:]
-	private(set) var sortOrders: [SpaceTab: ListSortOrder] = [
-		.note: .desc,
-		.journal: .desc,
-		.cut: .desc,
-		.trash: .desc,
-	]
 	private(set) var recentNoteIDs: [String] = []
 
 	// Active document & editor state (dirty-buffer protected)
@@ -456,21 +450,9 @@ final class AppModel {
 
 	private func rebuildSortedNoteLists() {
 		let bySpace = Dictionary(grouping: allLiveNotes, by: \.space)
-		notesList = sortNotes(bySpace[.note] ?? [], order: sortOrders[.note] ?? .desc, bySlug: false)
-		journalList = sortNotes(bySpace[.journal] ?? [], order: sortOrders[.journal] ?? .desc, bySlug: true)
-		cutsList = sortNotes(bySpace[.cut] ?? [], order: sortOrders[.cut] ?? .desc, bySlug: false)
-	}
-
-	/// `input` arrives newest edit first (the order `fetchNoteSummaries` returns), so that order needs no sort.
-	private func sortNotes(_ input: [NoteSummary], order: ListSortOrder, bySlug: Bool) -> [NoteSummary] {
-		switch order {
-		case .desc:
-			bySlug ? input.sorted { $0.slug > $1.slug } : input
-		case .asc:
-			bySlug ? input.sorted { $0.slug < $1.slug } : input.reversed()
-		case .alpha:
-			input.sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
-		}
+		notesList = bySpace[.note] ?? []
+		journalList = (bySpace[.journal] ?? []).sorted { $0.slug > $1.slug }
+		cutsList = bySpace[.cut] ?? []
 	}
 
 	private func refreshActiveSelectionAfterSync() {
@@ -790,13 +772,6 @@ final class AppModel {
 		setNoteRead(id: id, read: !currentlyRead)
 	}
 
-	func cycleSort(for space: SpaceTab) {
-		guard space != .trash else { return }
-		let current = sortOrders[space] ?? .desc
-		sortOrders[space] = current.next(allowsAlpha: space.allowsAlphaSort)
-		rebuildSortedNoteLists()
-	}
-
 	// MARK: - Note Creation & Editing
 
 	func createNewNote(initialTitle: String = "", focus: EditorFocusTarget? = nil) {
@@ -1017,8 +992,14 @@ final class AppModel {
 				let res = try await api.fetchHistory(noteID: note.id)
 				try database.cacheRevisions(res.revisions, for: note.id)
 				if activeNote?.id == note.id {
+					let selected = historyRevisions.indices.contains(selectedRevisionIndex)
+						? historyRevisions[selectedRevisionIndex].id : nil
 					historyRevisions = res.revisions
-					selectInitialHistoryRevision()
+					if let index = res.revisions.firstIndex(where: { $0.id == selected }) {
+						selectedRevisionIndex = index
+					} else {
+						selectInitialHistoryRevision()
+					}
 				}
 			} catch {
 				Self.logger.warning("Failed fetching history: \(error.localizedDescription, privacy: .public)")
@@ -1215,7 +1196,6 @@ final class AppModel {
 			route: currentRoute,
 			activeNote: activeNote,
 			cutEditing: cutEditing,
-			sortOrder: sortOrders[activeSpace] ?? .desc,
 			appearance: appearance,
 			isMac: Self.isMacPlatform,
 			isConnected: isConnected
@@ -1289,9 +1269,6 @@ final class AppModel {
 		case .deleteNote(let id):
 			closePalette()
 			deleteNote(id: id)
-		case .cycleSort(let space):
-			cycleSort(for: space)
-			recomputePaletteRows(isMac: Self.isMacPlatform)
 		case .newNote:
 			closePalette()
 			createNewNote()

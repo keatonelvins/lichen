@@ -14,20 +14,6 @@ public enum RevisionSource: String, Codable, Sendable, DatabaseValueConvertible 
 	case conflict
 }
 
-public enum ListSortOrder: String, Codable, Sendable, Equatable {
-	case desc
-	case asc
-	case alpha
-
-	public func next(allowsAlpha: Bool) -> ListSortOrder {
-		switch self {
-		case .desc: .asc
-		case .asc: allowsAlpha ? .alpha : .desc
-		case .alpha: .desc
-		}
-	}
-}
-
 public struct Note: Codable, Sendable, Equatable, Hashable, Identifiable, FetchableRecord, PersistableRecord {
 	public static let databaseTableName = "notes"
 

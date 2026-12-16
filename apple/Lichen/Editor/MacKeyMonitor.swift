@@ -10,6 +10,8 @@ import SwiftUI
 final class MacKeyboardController {
 	private let model: AppModel
 	private var monitor: Any?
+	private weak var window: NSWindow?
+	private weak var fieldBeforePalette: NSTextView?
 
 	init(model: AppModel) {
 		self.model = model
@@ -31,13 +33,13 @@ final class MacKeyboardController {
 	}
 
 	private func isEditingText() -> Bool {
-		guard let responder = NSApp.keyWindow?.firstResponder else { return false }
+		guard let responder = window?.firstResponder else { return false }
 		// Selecting in a Cut focuses its reader, which takes no typing: the reading keys stay live.
 		return (responder is NSTextView && !(responder is ReaderNSTextView)) || responder is NSTextField
 	}
 
 	private func hasActiveIMEComposition() -> Bool {
-		guard let textView = NSApp.keyWindow?.firstResponder as? NSTextView else {
+		guard let textView = window?.firstResponder as? NSTextView else {
 			return false
 		}
 		return textView.hasMarkedText()
@@ -45,17 +47,23 @@ final class MacKeyboardController {
 
 	/// The title or body field last edited in this note, falling back to the body editor.
 	private func blurredNoteField() -> NSTextView? {
-		if let field = LichenTextView.lastFocused, field.window === NSApp.keyWindow { return field }
-		return noteEditor()
+		if let field = LichenTextView.lastFocused, field.window === window { return field }
+		return noteEditor(in: window?.contentView)
 	}
 
-	private func noteEditor(in view: NSView? = NSApp.keyWindow?.contentView) -> LichenNSTextView? {
+	private func noteEditor(in view: NSView?) -> LichenNSTextView? {
 		guard let view else { return nil }
 		return view as? LichenNSTextView ?? view.subviews.lazy.compactMap { self.noteEditor(in: $0) }.first
 	}
 
 	private func blurTextEditor() {
-		NSApp.keyWindow?.makeFirstResponder(nil)
+		window?.makeFirstResponder(nil)
+	}
+
+	/// Goes back to typing where `⌘K` interrupted it.
+	private func cancelPalette() {
+		model.closePalette()
+		if let fieldBeforePalette { window?.makeFirstResponder(fieldBeforePalette) }
 	}
 
 	private func isStandardSystemCommand(hasCmd: Bool, hasShift: Bool, chars: String) -> Bool {
@@ -67,7 +75,10 @@ final class MacKeyboardController {
 		hasCmd && ["q", "w", "m", "c", "v", "x", "a", "z"].contains(chars)
 	}
 
-	private func handle(_ event: NSEvent) -> Bool {
+	func handle(_ event: NSEvent) -> Bool {
+		// With the window closed or the About panel in front, only the menus act.
+		guard let window = event.window, !(window is NSPanel) else { return false }
+		self.window = window
 		if hasActiveIMEComposition() {
 			return false
 		}
@@ -98,12 +109,12 @@ final class MacKeyboardController {
 					model.paletteSubmode = .root
 					model.paletteErrorMessage = nil
 				} else {
-					model.closePalette()
+					cancelPalette()
 				}
 				return true
 			}
 			if hasCmd && !hasShift && chars == "k" {
-				model.closePalette()
+				cancelPalette()
 				return true
 			}
 			if hasCmd {
@@ -162,40 +173,9 @@ final class MacKeyboardController {
 		// 4. Global `⌘` shortcuts
 		if hasCmd {
 			if !hasShift && chars == "k" {
+				fieldBeforePalette = isEditingText() ? window.firstResponder as? NSTextView : nil
 				model.openPalette()
 				return true
-			}
-			if !hasShift && chars == "[" {
-				model.navigateBack()
-				return true
-			}
-			if !hasShift && chars == "]" {
-				model.navigateForward()
-				return true
-			}
-			if !hasShift && chars == "j" {
-				model.openOrCreateTodayJournal()
-				return true
-			}
-			if !hasShift && chars == "n" {
-				model.createNewNote()
-				return true
-			}
-			if hasShift && chars == "h", let active = model.activeNote, !active.isDeleted {
-				model.openHistory()
-				return true
-			}
-			if hasShift && chars == "e", model.activeNote?.space == .cut {
-				model.toggleCutEditing()
-				return true
-			}
-			if !hasShift {
-				switch chars {
-				case "1": model.navigate(to: .list(.note)); return true
-				case "2": model.navigate(to: .list(.journal)); return true
-				case "3": model.navigate(to: .list(.cut)); return true
-				default: break
-				}
 			}
 			if !hasShift, !isEditingText(), case .list = model.currentRoute {
 				if keyCode == 51 {
@@ -273,10 +253,6 @@ final class MacKeyboardController {
 			}
 			if chars == ";" || keyCode == 36 {
 				model.openCursorItem()
-				return true
-			}
-			if chars == "g" {
-				model.cycleSort(for: space)
 				return true
 			}
 			if space == .trash && chars == "r" {

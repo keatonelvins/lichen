@@ -22,23 +22,6 @@ enum SpaceTab: String, CaseIterable, Identifiable, Sendable {
 	}
 
 	var pageTitle: String { stripLabel }
-
-	var allowsAlphaSort: Bool {
-		self == .note || self == .cut
-	}
-
-	func sortLabel(for order: ListSortOrder) -> String {
-		switch order {
-		case .desc: "newest"
-		case .asc: "oldest"
-		case .alpha: "a to z"
-		}
-	}
-
-	func sortHeaderLabel(for order: ListSortOrder) -> String? {
-		guard order != .desc else { return nil }
-		return order == .asc ? "oldest" : "a to z"
-	}
 }
 
 enum Route: Equatable, Hashable, Sendable {
@@ -66,7 +49,6 @@ enum PaletteActionKind: Equatable, Sendable {
 	case renameNote
 	case openHistory
 	case deleteNote(String)
-	case cycleSort(SpaceTab)
 	case newNote
 	case todayJournal
 	case promptClipURL
@@ -112,7 +94,6 @@ enum PaletteEngine {
 		route: Route,
 		activeNote: Note?,
 		cutEditing: Bool,
-		sortOrder: ListSortOrder,
 		appearance: AppAppearance,
 		isMac: Bool,
 		isConnected: Bool
@@ -190,17 +171,6 @@ enum PaletteEngine {
 					)
 				)
 			}
-		} else if case .list(let space) = route, space != .trash {
-			list.append(
-				PaletteAction(
-					id: "ctx-sort",
-					title: "sort: \(space.sortLabel(for: sortOrder))",
-					scope: .context,
-					shortcut: "g",
-					keywords: "order newest oldest alpha",
-					kind: .cycleSort(space)
-				)
-			)
 		}
 
 		// 2. Global actions

@@ -191,9 +191,9 @@ private struct MacNoteScrollContainer: View {
 				reachedBottom: geo.contentSize.height > 0
 					&& (geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 48)
 			)
-		} action: { _, snap in
+		} action: { old, snap in
 			scrollTracker.y = snap.offsetY
-			if snap.reachedBottom,
+			if snap.reachedBottom, !old.reachedBottom,
 			   let current = model.activeNote,
 			   current.space == .cut,
 			   !current.isDeleted,
@@ -345,17 +345,12 @@ private struct MacSpaceIndexView: View {
 
 	@ViewBuilder
 	private var indexHeaderRow: some View {
-		let sortLabel = space.sortHeaderLabel(for: model.sortOrders[space] ?? .desc)
 		SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack, compactMeta: .before) {
 			Text(verbatim: space.stripLabel)
 				.foregroundStyle(Color(.muted))
 		} body: {
 			if space == .trash {
 				Text(verbatim: "kept 1 year")
-					.font(.kozo)
-					.foregroundStyle(Color(.muted))
-			} else if let sortLabel {
-				Text(verbatim: sortLabel)
 					.font(.kozo)
 					.foregroundStyle(Color(.muted))
 			} else {

@@ -71,32 +71,6 @@ struct AppModelTests {
 	}
 
 	@Test
-	func `sort cycling orders notes by desc, asc, and alpha`() async throws {
-		let model = try makeIsolatedModel()
-		let db = model.database
-
-		try await seedNotes([
-			Note(id: "A", slug: "zeta", space: .note, title: "Zeta", body: "", rev: 1, updatedAt: "2026-12-03T10:00:00.000Z"),
-			Note(id: "B", slug: "alpha", space: .note, title: "Alpha", body: "", rev: 2, updatedAt: "2026-12-01T10:00:00.000Z"),
-		], in: db)
-		model.reloadLocalData()
-
-		#expect(model.notesList.map(\.id) == ["A", "B"])
-
-		model.cycleSort(for: .note)
-		#expect(model.sortOrders[.note] == .asc)
-		#expect(model.notesList.map(\.id) == ["B", "A"])
-
-		model.cycleSort(for: .note)
-		#expect(model.sortOrders[.note] == .alpha)
-		#expect(model.notesList.map(\.id) == ["B", "A"])
-
-		model.cycleSort(for: .note)
-		#expect(model.sortOrders[.note] == .desc)
-		#expect(model.notesList.map(\.id) == ["A", "B"])
-	}
-
-	@Test
 	func `today journal creates lazily on first keystroke and reuses existing entry`() throws {
 		let model = try makeIsolatedModel()
 		#expect(model.journalList.isEmpty)
@@ -145,6 +119,40 @@ struct AppModelTests {
 			try await Task.sleep(for: .milliseconds(10))
 		}
 		#expect(model.editorBody == "new from the phone")
+	}
+
+	@Test(.timeLimit(.minutes(1)))
+	func `the version you picked stays picked when the server's history arrives`() async throws {
+		struct HistoryTransport: HTTPTransport {
+			func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+				let url = request.url!
+				func version(_ n: Int) -> String {
+					#"{"id":"R\#(n)","note_id":"H3","title":"t","body":"v\#(n)","source":"app","rev":\#(n),"created_at":"2026-12-0\#(n)T00:00:00.000Z"}"#
+				}
+				let json = if url.path.hasPrefix("/history/") {
+					#"{"note":{"id":"H3","slug":"h3","space":"note","title":"t","body":"v4","source_url":null,"author":null,"published_at":null,"rev":4,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","deleted_at":null,"purged_at":null},"revisions":[\#([4, 3, 2, 1].map(version).joined(separator: ","))]}"#
+				} else {
+					#"{"v":1,"head_rev":4,"next_since_rev":4,"has_more":false,"results":[],"changes":[]}"#
+				}
+				return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+			}
+		}
+		let credentials = LichenCredentials(baseURL: URL(string: "https://lichen.test")!, token: "t")
+		let model = try makeIsolatedModel(api: LichenAPI(credentials: credentials, transport: HistoryTransport()))
+		try await seedNotes([Note(id: "H3", slug: "h3", space: .note, title: "t", body: "v4", rev: 4)], in: model.database)
+		let cached = [3, 2, 1].map {
+			NoteRevision(id: "R\($0)", noteID: "H3", title: "t", body: "v\($0)", source: .app, rev: $0, createdAt: "2026-12-0\($0)T00:00:00.000Z")
+		}
+		try model.database.cacheRevisions(cached, for: "H3")
+		model.reloadLocalData()
+		model.navigate(to: .note("H3", fromTrash: false))
+
+		model.openHistory()
+		model.selectedRevisionIndex = 2
+		while model.historyRevisions.count != 4 {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(model.historyRevisions[model.selectedRevisionIndex].id == "R1")
 	}
 
 	@Test
@@ -674,6 +682,71 @@ struct AppModelTests {
 			try? await Task.sleep(for: .milliseconds(20))
 		}
 		return nil
+	}
+
+	private func key(_ chars: String, code: UInt16, _ modifiers: NSEvent.ModifierFlags = [], in window: NSWindow?) throws -> NSEvent {
+		try #require(NSEvent.keyEvent(
+			with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window?.windowNumber ?? 0,
+			context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code
+		))
+	}
+
+	@Test func `shortcuts leave notes alone while the window is closed or a panel is in front`() async throws {
+		let model = try makeIsolatedModel()
+		try await seedNotes([Note(id: "K1", slug: "one", space: .note, title: "one", body: "", rev: 1)], in: model.database)
+		model.reloadLocalData()
+		let keyboard = MacKeyboardController(model: model)
+		#expect(try !keyboard.handle(key("\u{7F}", code: 51, .command, in: nil)))
+		let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+		#expect(try !keyboard.handle(key("\u{7F}", code: 51, .command, in: panel)))
+		#expect(model.notesList.map(\.id) == ["K1"])
+	}
+
+	@Test(.timeLimit(.minutes(1)))
+	func `leaving the palette goes back to the same place in the note`() async throws {
+		let model = try makeIsolatedModel()
+		try await seedNotes([Note(id: "K2", slug: "two", space: .note, title: "two", body: "some text", rev: 1)], in: model.database)
+		model.reloadLocalData()
+		model.navigate(to: .note("K2", fromTrash: false))
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+		window.contentView = NSHostingView(rootView: MacRootView(model: model, metrics: MacWindowMetrics()))
+		let editor = try #require(await view(LichenNSTextView.self, in: window) { $0.string == "some text" })
+		window.makeFirstResponder(editor)
+		editor.setSelectedRange(NSRange(location: 4, length: 0))
+
+		let keyboard = MacKeyboardController(model: model)
+		#expect(try keyboard.handle(key("k", code: 40, .command, in: window)))
+		#expect(model.paletteOpen)
+		while window.firstResponder === editor {
+			window.contentView?.layoutSubtreeIfNeeded()
+			try await Task.sleep(for: .milliseconds(20))
+		}
+		#expect(try keyboard.handle(key("\u{1B}", code: 53, in: window)))
+		try await Task.sleep(for: .milliseconds(100))
+		#expect(!model.paletteOpen)
+		#expect(window.firstResponder === editor)
+		#expect(editor.selectedRange().location == 4)
+	}
+
+	@Test(.timeLimit(.minutes(1)))
+	func `a cut marked unread at its end stays unread until you reach the end again`() async throws {
+		let model = try makeIsolatedModel()
+		let body = (1...120).map { "Paragraph \($0)." }.joined(separator: "\n\n")
+		try await seedNotes([Note(id: "C9", slug: "long", space: .cut, title: "long", body: body, rev: 1)], in: model.database)
+		model.reloadLocalData()
+		model.navigate(to: .note("C9", fromTrash: false))
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+		window.contentView = NSHostingView(rootView: MacRootView(model: model, metrics: MacWindowMetrics()))
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+		while model.activeNote?.isRead != true {
+			model.requestSmoothScroll(deltaY: 20_000)
+			try await Task.sleep(for: .milliseconds(100))
+		}
+		model.setNoteRead(id: "C9", read: false)
+		model.requestSmoothScroll(deltaY: -10)
+		try await Task.sleep(for: .milliseconds(400))
+		#expect(model.activeNote?.isRead == false)
 	}
 
 	@Test(.timeLimit(.minutes(1)))

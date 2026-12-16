@@ -38,7 +38,6 @@ struct KeysSheetView: View {
 			entries: [
 				("j k", "move cursor"),
 				(";", "open item (or ↵)"),
-				("g", "cycle sort order"),
 				("⌘⌫", "move item to trash"),
 				("⌘z", "undo delete"),
 				("u", "toggle read on cuts"),
@@ -70,7 +69,6 @@ struct KeysSheetView: View {
 					("j k", "move cursor"),
 					(";", "open cut (or ↵)"),
 					("u", "toggle read / unread"),
-					("g", "cycle sort order"),
 					("⌘⌫", "move to trash"),
 				]
 			case .trash:
@@ -84,7 +82,6 @@ struct KeysSheetView: View {
 				[
 					("j k", "move cursor"),
 					(";", "open item (or ↵)"),
-					("g", "cycle sort order"),
 					("⌘⌫", "move to trash"),
 					("⌘n", "new note"),
 					("⌘j", "today journal"),
