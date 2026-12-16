@@ -468,7 +468,7 @@ describe("sync engine, validation, idempotency, and later-write-wins history", (
 		expect(edited.note?.updated_at).toBe(new Date(t0 + 180_000).toISOString());
 	});
 
-	it("enforces 5-minute snapshot interval and 30d/1y revision pruning rules", async () => {
+	it("saves a version every 5 minutes and keeps 30 days, plus the one before", async () => {
 		const store = exports.LichenStore.getByName("snapshot-pruning-isolated");
 		const noteId = "01SNAP_TEST";
 		const dayMs = 24 * 60 * 60 * 1000;
@@ -508,12 +508,7 @@ describe("sync engine, validation, idempotency, and later-write-wins history", (
 
 		const hist = await store.getHistory(noteId);
 		const bodies = hist!.revisions.map((r) => r.body);
-		expect(bodies).toContain("y2-b");
-		expect(bodies).not.toContain("y2-a");
-		expect(bodies).toContain("d45-b");
-		expect(bodies).not.toContain("d45-a");
-		expect(bodies).toContain("today-a");
-		expect(bodies).not.toContain("today-b");
+		expect(bodies).toEqual(["today-a", "d45-b"]);
 	});
 });
 
@@ -945,7 +940,7 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		expect(published.note.source_url).toBe("https://docs.google.com/document/d/e/2PACX-1vQabc/pub");
 	});
 
-	it("keeps purged tombstones dead, re-initializes purged journal dates, and keeps conflict snapshots lossless", async () => {
+	it("keeps purged tombstones dead, re-initializes purged journal dates, and records a conflict once", async () => {
 		// 1. Purged regular note rejects late upsert and append
 		const regularId = "01NOTE00000000000000000800";
 		const createRes = await api("/sync", {
@@ -1097,7 +1092,7 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 		).note;
 		expect(stubNote.space).toBe("journal");
 
-		// 4. Stale cross-source write records conflict once (no duplicate prevBody), and conflict survives pruning
+		// 4. Stale cross-source write records conflict once (no duplicate prevBody)
 		const stub = exports.LichenStore.getByName("primary");
 		const cid = "01NOTE00000000000000000801";
 		const day0 = Date.UTC(2025, 0, 1, 12, 0, 0);
@@ -1135,7 +1130,6 @@ describe("atomic append, slug normalization, FTS5 search, and cuts", () => {
 			},
 			{ nowMs: day0 + 120_000 },
 		);
-		// Trigger 400 days later to run retention pruner
 		await stub.applyMutation(
 			{
 				mutation_id: "c-3",

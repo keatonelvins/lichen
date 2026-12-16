@@ -16,7 +16,7 @@ design:
 - mac shortcuts use `⌘`. `⌃` stays free for emacs bindings
 
 careful with:
-- text is never lost. the later edit wins and the other is kept in `note_revisions`
+- when two devices edit a note, the later edit wins. history keeps the other for 30 days
 - ios kills the share extension if it opens the database
 - `defuddle` has to be the same version in `cli/package.json` and `LichenShared/Resources/`
 - one cut per url. clipping it again replaces it

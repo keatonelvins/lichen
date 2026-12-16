@@ -37,6 +37,7 @@ const MAX_SYNC_LIMIT = 500;
 const MAX_BODY_BYTES = 1_500_000; // keeps one note's JSON under the Worker's 2 MiB request cap (index.ts)
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MUTATION_RETENTION_DAYS = 30;
+const HISTORY_RETENTION_DAYS = 30;
 const TRASH_RETENTION_DAYS = 365;
 
 function stripInternalNote({ rowid: _rowid, ...note }: InternalNoteRow): NoteRecord {
@@ -70,19 +71,6 @@ function exceedsBodyLimit(body: string): boolean {
 }
 
 const BODY_TOO_LARGE = `Note body exceeds ${MAX_BODY_BYTES} byte limit`;
-
-function isoWeekKey(date: Date): string {
-	const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-	const dayNum = d.getUTCDay() || 7;
-	d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-	const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-	const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / DAY_MS + 1) / 7);
-	return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
-}
-
-function utcDateKey(date: Date): string {
-	return date.toISOString().slice(0, 10);
-}
 
 function normalizeSlugForLookup(raw: string): string {
 	const trimmed = raw.trim();
@@ -316,140 +304,61 @@ export class LichenStore extends DurableObject<Env> {
 		}
 	}
 
-	private insertRevision(
+	/** The newest version by the app or CLI, or the newest conflict copy. */
+	private latestVersion(noteId: string, conflict = false): NoteRevisionRecord | undefined {
+		return this.sql
+			.exec<NoteRevisionRecord>(
+				`SELECT ${REVISION_COLS} FROM note_revisions
+				 WHERE note_id = ? AND (source = 'conflict') = ?
+				 ORDER BY created_at DESC, rowid DESC
+				 LIMIT 1`,
+				noteId,
+				conflict ? 1 : 0,
+			)
+			.toArray()[0];
+	}
+
+	/** Saves a version unless it repeats the last one, and drops those too old to be the note 30 days ago. */
+	private saveVersion(
 		noteId: string,
-		title: string,
-		body: string,
+		text: { title: string; body: string; rev: number },
 		source: RevisionSource,
-		rev: number,
 		nowMs: number,
-	): string {
-		const id = newUlid(nowMs);
-		const createdAt = new Date(nowMs).toISOString();
+	): void {
+		const latest = this.latestVersion(noteId, source === "conflict");
+		if (latest?.title === text.title && latest.body === text.body) return;
 		this.sql.exec(
 			`INSERT INTO note_revisions (id, note_id, title, body, source, rev, created_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			id,
+			newUlid(nowMs),
 			noteId,
-			title,
-			body,
+			text.title,
+			text.body,
 			source,
-			rev,
-			createdAt,
+			text.rev,
+			new Date(nowMs).toISOString(),
 		);
-		this.pruneRevisionsForNote(noteId, nowMs);
-		return id;
-	}
-
-	private latestNonConflictRevision(noteId: string): NoteRevisionRecord | null {
-		return (
-			this.sql
-				.exec<NoteRevisionRecord>(
-					`SELECT ${REVISION_COLS} FROM note_revisions
-					 WHERE note_id = ? AND source != 'conflict'
-					 ORDER BY created_at DESC, rowid DESC
-					 LIMIT 1`,
-					noteId,
-				)
-				.toArray()[0] ?? null
+		this.sql.exec(
+			`DELETE FROM note_revisions WHERE note_id = ?1 AND created_at <
+			 (SELECT MAX(created_at) FROM note_revisions WHERE note_id = ?1 AND created_at < ?2)`,
+			noteId,
+			new Date(nowMs - HISTORY_RETENTION_DAYS * DAY_MS).toISOString(),
 		);
 	}
 
-	private latestRevision(noteId: string): NoteRevisionRecord | null {
-		return (
-			this.sql
-				.exec<NoteRevisionRecord>(
-					`SELECT ${REVISION_COLS} FROM note_revisions
-					 WHERE note_id = ?
-					 ORDER BY created_at DESC, rowid DESC
-					 LIMIT 1`,
-					noteId,
-				)
-				.toArray()[0] ?? null
-		);
-	}
-
-	private maybeRecordWriteSnapshot(
+	/** Saves what a write leaves behind: at most every five minutes, unless forced or the writer changed. */
+	private recordWrite(
 		noteId: string,
-		prevTitle: string | null,
-		prevBody: string | null,
-		prevRev: number | null,
-		newTitle: string,
-		newBody: string,
-		newRev: number,
+		next: { title: string; body: string; rev: number },
 		source: MutationSource,
 		nowMs: number,
-		forceSnapshot = false,
-		alreadySnapshottedPrev = false,
+		{ force = false, replaced }: { force?: boolean; replaced?: InternalNoteRow } = {},
 	): void {
-		const latest = this.latestNonConflictRevision(noteId);
-
-		if (!latest) {
-			this.insertRevision(noteId, newTitle, newBody, source, newRev, nowMs);
-			return;
-		}
-
-		const sourceChanged = latest.source !== source;
-		const elapsedMs = nowMs - Date.parse(latest.created_at);
-		const intervalElapsed = Number.isNaN(elapsedMs) || elapsedMs >= SNAPSHOT_INTERVAL_MS;
-
-		if (
-			!alreadySnapshottedPrev &&
-			sourceChanged &&
-			prevTitle !== null &&
-			prevBody !== null &&
-			prevRev !== null
-		) {
-			if (latest.body !== prevBody || latest.title !== prevTitle) {
-				this.insertRevision(noteId, prevTitle, prevBody, latest.source, prevRev, nowMs);
-			}
-		}
-
-		if (forceSnapshot || sourceChanged || intervalElapsed) {
-			if (forceSnapshot || latest.body !== newBody || latest.title !== newTitle || sourceChanged) {
-				this.insertRevision(noteId, newTitle, newBody, source, newRev, nowMs);
-			}
-		}
-	}
-
-	/**
-	 * Prune routine snapshots older than 30 days to 1/day, and older than 1 year to 1/week.
-	 * Conflict snapshots (`source = 'conflict'`) are never pruned so overwritten text is never lost.
-	 */
-	private pruneRevisionsForNote(noteId: string, nowMs: number): void {
-		const cutoff30d = nowMs - 30 * DAY_MS;
-		// Only snapshots past 30 days are ever thinned, so newer ones are never read.
-		const rows = this.sql
-			.exec<{ id: string; created_at: string }>(
-				"SELECT id, created_at FROM note_revisions WHERE note_id = ? AND source != 'conflict' AND created_at < ? ORDER BY created_at DESC, rowid DESC",
-				noteId,
-				new Date(cutoff30d).toISOString(),
-			)
-			.toArray();
-
-		const cutoff365d = nowMs - 365 * DAY_MS;
-		const seenDays = new Set<string>();
-		const seenWeeks = new Set<string>();
-		const toDelete: string[] = [];
-
-		for (const row of rows) {
-			const ts = Date.parse(row.created_at);
-			if (Number.isNaN(ts) || ts >= cutoff30d) continue;
-			const date = new Date(ts);
-			if (ts < cutoff365d) {
-				const key = isoWeekKey(date);
-				if (seenWeeks.has(key)) toDelete.push(row.id);
-				else seenWeeks.add(key);
-			} else {
-				const key = utcDateKey(date);
-				if (seenDays.has(key)) toDelete.push(row.id);
-				else seenDays.add(key);
-			}
-		}
-
-		for (const id of toDelete) {
-			this.sql.exec("DELETE FROM note_revisions WHERE id = ?", id);
-		}
+		const latest = this.latestVersion(noteId);
+		const writerChanged = latest !== undefined && latest.source !== source;
+		if (writerChanged && replaced) this.saveVersion(noteId, replaced, latest.source, nowMs);
+		const due = !latest || nowMs - Date.parse(latest.created_at) >= SNAPSHOT_INTERVAL_MS;
+		if (due || force || writerChanged) this.saveVersion(noteId, next, source, nowMs);
 	}
 
 	private createNoteRow(params: {
@@ -493,17 +402,11 @@ export class LichenStore extends DurableObject<Env> {
 			.one();
 
 		this.syncNoteFts(inserted.rowid, params.title, params.body, true);
-		this.maybeRecordWriteSnapshot(
+		this.recordWrite(
 			params.id,
-			null,
-			null,
-			null,
-			params.title,
-			params.body,
-			rev,
+			{ title: params.title, body: params.body, rev },
 			params.source,
 			params.nowMs,
-			true,
 		);
 		return { id: params.id, slug, rev };
 	}
@@ -535,18 +438,7 @@ export class LichenStore extends DurableObject<Env> {
 			existing.id,
 		);
 		this.syncNoteFts(existing.rowid, title, fresh.body, true);
-		this.maybeRecordWriteSnapshot(
-			existing.id,
-			null,
-			null,
-			null,
-			title,
-			fresh.body,
-			rev,
-			source,
-			nowMs,
-			true,
-		);
+		this.recordWrite(existing.id, { title, body: fresh.body, rev }, source, nowMs, { force: true });
 		return { id: existing.id, slug, rev };
 	}
 
@@ -700,62 +592,18 @@ export class LichenStore extends DurableObject<Env> {
 		}
 		const onlyReadAtChanged = liveAndUnchanged;
 
-		// Later write wins; preserve overwritten text in note_revisions whenever:
-		// 1) caller explicitly requested a pre-restore snapshot (`snapshot_before`),
-		// 2) an explicit stale base_rev (or unversioned app write, e.g. dual offline journal creation)
-		//    overwrites differing title/body text (saved as unprunable `conflict`), or
-		// 3) an unversioned CLI overwrite replaces differing content (saved as a routine snapshot).
-		const bodyChanged = incomingBody !== undefined && incomingBody !== existing.body;
-		const contentChanged = bodyChanged || nextTitle !== existing.title;
-		let alreadySnapshottedPrev = false;
-		if (m.snapshot_before && contentChanged) {
-			const latest = this.latestNonConflictRevision(existing.id);
-			if (!latest || latest.body !== existing.body || latest.title !== existing.title) {
-				this.insertRevision(
-					existing.id,
-					existing.title,
-					existing.body,
-					latest?.source ?? source,
-					existing.rev,
-					nowMs,
-				);
-			}
-			alreadySnapshottedPrev = true;
-		} else if (contentChanged && (existing.body.length > 0 || existing.title.length > 0)) {
-			const hasExplicitBaseRev = m.base_rev !== undefined && m.base_rev !== null;
-			const isConflictWrite = hasExplicitBaseRev ? m.base_rev! < existing.rev : source === "app";
-			if (isConflictWrite) {
-				const latestAny = this.latestRevision(existing.id);
-				if (
-					!latestAny ||
-					latestAny.source !== "conflict" ||
-					latestAny.body !== existing.body ||
-					latestAny.title !== existing.title
-				) {
-					this.insertRevision(
-						existing.id,
-						existing.title,
-						existing.body,
-						"conflict",
-						existing.rev,
-						nowMs,
-					);
-				}
-				alreadySnapshottedPrev = true;
-			} else if (!hasExplicitBaseRev && source === "cli") {
-				const latest = this.latestNonConflictRevision(existing.id);
-				if (!latest || latest.body !== existing.body || latest.title !== existing.title) {
-					this.insertRevision(
-						existing.id,
-						existing.title,
-						existing.body,
-						latest?.source ?? "app",
-						existing.rev,
-						nowMs,
-					);
-				}
-				alreadySnapshottedPrev = true;
-			}
+		// The later write wins. Keep the text it replaces when the writer didn't start from it.
+		const contentChanged = nextBody !== existing.body || nextTitle !== existing.title;
+		const unversioned = m.base_rev === undefined || m.base_rev === null;
+		const stale = !unversioned && m.base_rev! < existing.rev;
+		const keepsReplaced =
+			contentChanged &&
+			(existing.body.length > 0 || existing.title.length > 0) &&
+			(m.snapshot_before === true || unversioned || stale);
+		if (keepsReplaced) {
+			const conflict = !m.snapshot_before && (stale || source === "app");
+			const writer = this.latestVersion(existing.id)?.source ?? "app";
+			this.saveVersion(existing.id, existing, conflict ? "conflict" : writer, nowMs);
 		}
 
 		// Trashing and restoring aren't edits: a note restored as it was keeps its place by last edit.
@@ -782,19 +630,10 @@ export class LichenStore extends DurableObject<Env> {
 
 		if (!onlyReadAtChanged) {
 			this.syncNoteFts(existing.rowid, nextTitle, nextBody, true);
-			this.maybeRecordWriteSnapshot(
-				existing.id,
-				existing.title,
-				existing.body,
-				existing.rev,
-				nextTitle,
-				nextBody,
-				rev,
-				source,
-				nowMs,
-				wasDeleted || m.snapshot_before === true,
-				alreadySnapshottedPrev,
-			);
+			this.recordWrite(existing.id, { title: nextTitle, body: nextBody, rev }, source, nowMs, {
+				force: wasDeleted || m.snapshot_before === true,
+				replaced: keepsReplaced ? undefined : existing,
+			});
 		}
 
 		return noteResult(m, "applied", { id: existing.id, slug: nextSlug, rev });
@@ -923,18 +762,10 @@ export class LichenStore extends DurableObject<Env> {
 			existing.id,
 		);
 		this.syncNoteFts(existing.rowid, existing.title, nextBody, true);
-		this.maybeRecordWriteSnapshot(
-			existing.id,
-			existing.title,
-			existing.body,
-			existing.rev,
-			existing.title,
-			nextBody,
-			rev,
-			source,
-			nowMs,
-			wasDeleted,
-		);
+		this.recordWrite(existing.id, { title: existing.title, body: nextBody, rev }, source, nowMs, {
+			force: wasDeleted,
+			replaced: existing,
+		});
 
 		return noteResult(m, "applied", { id: existing.id, slug: nextSlug, rev });
 	}
