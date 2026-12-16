@@ -118,6 +118,35 @@ struct AppModelTests {
 		#expect(model.activeNote?.id == firstID)
 	}
 
+	@Test(.timeLimit(.minutes(1)))
+	func `opening history never leaves old text in the editor under a newer revision`() async throws {
+		/// A server holding rev 5 of the note, newer than this device's rev 4.
+		struct NewerNoteTransport: HTTPTransport {
+			func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+				let url = request.url!
+				let note = #"{"id":"H2","slug":"shared","space":"note","title":"Shared","body":"new from the phone","source_url":null,"author":null,"published_at":null,"rev":5,"created_at":"2026-12-03T00:00:00Z","updated_at":"2026-12-03T00:00:00Z","deleted_at":null,"purged_at":null}"#
+				let json = if url.path.hasPrefix("/history/") {
+					#"{"note":\#(note),"revisions":[]}"#
+				} else {
+					#"{"v":1,"head_rev":5,"next_since_rev":5,"has_more":false,"results":[],"changes":[{"entity":"note","data":\#(note)}]}"#
+				}
+				return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+			}
+		}
+		let credentials = LichenCredentials(baseURL: URL(string: "https://lichen.test")!, token: "t")
+		let model = try makeIsolatedModel(api: LichenAPI(credentials: credentials, transport: NewerNoteTransport()))
+		try await seedNotes([Note(id: "H2", slug: "shared", space: .note, title: "Shared", body: "old", rev: 4)], in: model.database)
+		model.reloadLocalData()
+		model.navigate(to: .note("H2", fromTrash: false))
+		#expect(model.editorBody == "old")
+
+		model.openHistory()
+		while model.activeNote?.rev != 5 {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(model.editorBody == "new from the phone")
+	}
+
 	@Test
 	func `history restore queues snapshot_before upsert through outbox`() async throws {
 		let model = try makeIsolatedModel()

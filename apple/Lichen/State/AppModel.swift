@@ -1012,18 +1012,11 @@ final class AppModel {
 
 		guard let api else { return }
 		Task {
+			await syncNow() // the only path that updates the note and the editor together
 			do {
 				let res = try await api.fetchHistory(noteID: note.id)
 				try database.cacheRevisions(res.revisions, for: note.id)
-				let hasPending = (try? database.hasPendingMutations(for: note.id)) ?? true
-				if !hasPending && !isBufferDirty && !isTitleDirty {
-					try await database.applyAuthoritativeNote(res.note)
-					reloadLocalData()
-				}
 				if activeNote?.id == note.id {
-					if !hasPending && !isBufferDirty && !isTitleDirty {
-						activeNote = res.note
-					}
 					historyRevisions = res.revisions
 					selectInitialHistoryRevision()
 				}

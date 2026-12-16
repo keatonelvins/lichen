@@ -574,6 +574,46 @@ struct DatabaseAndSyncEngineTests {
 		#expect(try await db.pendingMutationCount() == 1)
 	}
 
+	@Test func `trashing a synced note sends its unsent edits first, so Trash keeps the latest text`() async throws {
+		let db = try LichenDatabase.inMemory()
+		var note = Note(id: "01T", slug: "draft", space: .note, title: "Draft", body: "old", rev: 3)
+		try await db.applyAuthoritativeNote(note, force: true)
+		note.body = "latest"
+		try db.saveLocalNote(note, patch: NotePatch(id: note.id, body: note.body))
+		try db.deleteLocalNote(id: note.id)
+
+		let edit = try #require(try await db.claimPendingMutations().first)
+		#expect(edit.op == "note.upsert")
+		#expect(try edit.wire().patch.body == "latest")
+
+		let result = try JSONDecoder().decode(
+			SyncMutationResultDTO.self,
+			from: Data(#"{"mutation_id":"\#(edit.mutationID)","status":"applied","entity":"note","entity_id":"01T","rev":4}"#.utf8)
+		)
+		note.rev = 4
+		try await db.applySyncPage(
+			sentMutations: [edit], results: [result], changes: [SyncChangeDTO(data: note)], nextSinceRev: 4, openDirtyNoteID: nil
+		)
+		let delete = try #require(try await db.claimPendingMutations().first)
+		#expect(delete.op == "note.delete")
+		#expect(try delete.wire().baseRev == 4)
+		#expect(try db.fetchNote(id: note.id)?.body == "latest")
+	}
+
+	@Test func `a journal day typed before its first sync never claims the other device's revision`() async throws {
+		let db = try LichenDatabase.inMemory()
+		let phone = Note(id: "journal:2026-12-16", slug: "2026-12-16", space: .journal, body: "from the phone", rev: 4)
+		try await db.applySyncPage(
+			sentMutations: [], results: [], changes: [SyncChangeDTO(data: phone)], nextSinceRev: 4, openDirtyNoteID: phone.id
+		)
+
+		let mac = Note(id: phone.id, slug: phone.slug, space: .journal, body: "from the mac")
+		try db.saveLocalNote(mac, patch: NotePatch(id: mac.id, space: .journal, slug: mac.slug, title: "", body: mac.body))
+
+		let sent = try #require(try await db.claimPendingMutations().first)
+		#expect(try sent.wire().baseRev == nil)
+	}
+
 	@Test func `search follows a note through edits, read state, trash, restore, and a server echo`() async throws {
 		let db = try LichenDatabase.inMemory()
 		func found(_ query: String) throws -> [String] { try db.searchNotesFTS(query: query).map(\.noteID) }

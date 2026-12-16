@@ -554,12 +554,12 @@ public final class LichenDatabase: Sendable {
 			note.deletedAt = LichenDate.iso8601Now()
 			try Self.upsertNoteRow(note, in: db)
 
-			try db.execute(
-				sql: "DELETE FROM pending_mutations WHERE entity_id = ? AND in_flight = 0",
-				arguments: [id]
-			)
-			guard note.rev > 0 || hasInFlight else { return }
+			guard note.rev > 0 || hasInFlight else {
+				try db.execute(sql: "DELETE FROM pending_mutations WHERE entity_id = ?", arguments: [id])
+				return
+			}
 
+			// Unsent edits go first, so Trash gets the latest text.
 			try PendingMutation(.delete(mutationID: ULID.generate(), baseRev: note.rev > 0 ? note.rev : nil, id: id)).insert(db)
 		}
 	}
@@ -765,13 +765,10 @@ public final class LichenDatabase: Sendable {
 				let remote = change.data
 				if stillPending.contains(remote.id) { continue }
 
-				if remote.id == openDirtyNoteID,
-				   let local = try Note.fetchOne(db, sql: "SELECT * FROM notes WHERE id = ?", arguments: [remote.id]),
-				   local.body != remote.body || local.title != remote.title
-				{
-					// Keep local content AND old local.rev untouched so flushing sends the real base_rev
-					// and the server preserves the overwritten remote text in note_revisions.
-					continue
+				if remote.id == openDirtyNoteID {
+					// Don't take the new rev, so the server sees a conflict and keeps the text it replaces.
+					let local = try Note.fetchOne(db, sql: "SELECT * FROM notes WHERE id = ?", arguments: [remote.id])
+					if local?.body != remote.body || local?.title != remote.title { continue }
 				}
 
 				try Self.upsertNoteRow(remote, in: db)
