@@ -1,34 +1,34 @@
 # lichen
 
-Personal notes, journal, and reading (Cuts) app. Flat, distractionless, offline-first, single-user.
+my notes, journal and reading (cuts). flat, distractionless, offline-first, just for me
 
-## Layout & tooling
+- `worker/`: cloudflare worker + one sqlite durable object, live at lichen.keatonelvins.com. free plan, 10 ms cpu. deploy with `cf deploy --secrets-file ~/.config/lichen/worker-secrets.env`
+- `cli/`: the `lichen` command. `vp pack` after a change
+- `apple/`: mac and iphone app + share extension. install with `ship milo chroma`
+- the font comes from `~/ws/kozo/fonts/Kozo-Regular.ttf`
+- debug builds have their own id, keychain and database, separate from the real app
 
-- `worker/` — Cloudflare Worker + single SQLite Durable Object (`cf dev`, `cf build`, `cf deploy --secrets-file ~/.config/lichen/worker-secrets.env`). Storage and sync only: Workers Free on a 10 ms CPU budget. `worker/scripts/backup.sh` copies the whole database to `~/Backups/lichen` nightly on `tock` (launchd job beside it). Live at lichen.keatonelvins.com
-- `cli/` — `lichen` CLI (`vp pack && vp install -g ~/ws/lichen/cli`; run `lichen --help` for commands/exit codes; auth lives in `~/.config/lichen/config.json`).
-- `apple/` — SwiftUI multiplatform (macOS/iOS 26+) + Share Extension + `Packages/LichenKit` (`GRDB` + TextKit 2).
-- Bundled font: `Kozo-Regular.ttf` from `~/ws/kozo/fonts/`.
-- Debug vs. Release isolation: Debug builds use `.debug` bundle ID, Keychain service, and `Application Support/Lichen-Debug/` so Xcode runs never hijack `hyper+L` or touch `~/Applications/Lichen.app`.
+design:
+- notes and journal are plain text. cuts are markdown in a reader
+- three colors: light `#ffffff` `#000000` `#595959`, dark `#000000` `#fbfbfa` `#82827d`
+- kozo regular, 15pt everywhere. 21pt lines, 27pt after a line break. lowercase, no punctuation
+- mac: `13ch | 70ch | 13ch`, 40px gaps, 48px top. one column below 1024pt
+- mac shortcuts use `⌘`. `⌃` stays free for emacs bindings
 
-## Design
+careful with:
+- text is never lost. the later edit wins and the other is kept in `note_revisions`
+- ios kills the share extension if it opens the database
+- `defuddle` has to be the same version in `cli/package.json` and `LichenShared/Resources/`
+- one cut per url. clipping it again replaces it
+- desoup reads `note-sessions.jsonl`
 
-- **Plain text for writing:** notes and journal days are pure plain text (no inline markdown hiding or checkboxes); Cuts are clean Markdown rendered in a Kozo reader by default and editable via `⌘⇧E`.
-- **Three colors only**: Light (`#ffffff` / `#000000` / `#595959`) and Dark (`#000000` / `#fbfbfa` / `#82827d`).
-- **One typeface & grid:** `Kozo` Regular only (`font-synthesis: none`), `15px/24px` everywhere; lowercase unpunctuated chrome; silent unless broken (`(unsynced)` only after minutes stuck).
-- **Mac symmetric spine:** `13ch | 70ch | 13ch` with `40px` gaps and `48px` top margin; below `1024pt` it switches to the iPhone single-column layout without moving text or losing editor focus/undo.
-- **Shortcuts:** Mac commands use `⌘` only — never alias `⌃` so native Emacs editor bindings (`⌃A/E/K/N/P`) stay intact.
+known issues:
+- the share extension needs a paid apple account to work on a real iphone
+- pages behind a login clip as logged out
+- interstitials and some page labels leak into clipped markdown
+- a google doc with several tabs is one url, so it's one cut
+- redirected urls (`t.co`, `http` to `https`) don't match an earlier `link_only` cut
+- a cli write can miss while a slug is moving
+- saving an open note overwrites a cli edit made at the same time. the cli edit is kept in history
 
-## Invariants
-
-- **Single apply path:** both `/sync` and REST pass through one DO `transactionSync()` handler; mutations carry client `mutation_id` for idempotency.
-- **Lossless LWW:** concurrent edits use later-write-wins and snapshot overwritten content into `note_revisions` (`conflict` snapshots are never pruned). Never clobber an open dirty editor buffer on remote sync.
-- **On-device Cut extraction:** clients extract articles with `kepano/defuddle` (`cli/` via Node + `linkedom`, `apple/` via an offscreen non-persistent `WKWebView`); keep both pinned to the same `defuddle` version (`cli/package.json` and `LichenShared/Resources/`).
-- **One live Cut per canonical URL:** re-clipping overwrites in place (a `link_only` fallback never replaces an extracted Cut); Google Docs extract via `/mobilebasic`.
-- **Share Extension isolation:** never open the GRDB DB from the extension (avoids iOS `0xDEAD10cc` crashes) — talk HTTPS + App Group `inbox/` through `LichenShared` only.
-- **Note session log:** both apps append `note-sessions.jsonl` beside the database for desoup: ids, times, and typed counts. The iPhone app sends its last 200 lines after the sync it already does when you leave it, and `lichen sessions` prints them.
-
-## Rough edges & roadmap
-
-- **Share Extension on physical iPhone:** needs a paid Apple Developer account for App Group (`group.com.keatonelvins.lichen`) + shared Keychain (`apple/scripts/enable-paid-team.sh`).
-- **Known edges:** logged-in pages clip logged-out; interstitials and some page labels can leak into extracted Markdown; multi-tab Google Docs share one doc URL; redirected URLs (`t.co`, `http`→`https`) don't match an earlier `link_only` Cut; moving slugs can cause a CLI write to miss; an open dirty buffer overwrites concurrent CLI edits (preserved in `conflict` history).
-- **Roadmap:** iOS widgets & Quick Capture, RSS polling on `tock`, optional e-ink client (`eink/`).
+roadmap: ios widgets and quick capture, rss polling on tock, e-ink client
