@@ -4,16 +4,16 @@ Personal notes, journal, and reading (Cuts) app. Flat, distractionless, offline-
 
 ## Layout & tooling
 
-- `worker/` — Cloudflare Worker + single SQLite Durable Object (`cf dev`, `cf build`, `cf deploy --secrets-file ~/.config/lichen/worker-secrets.env`). Storage and sync only: no `nodejs_compat` and no server-side web fetching (Workers Free 10 ms CPU budget). `worker/scripts/backup.sh` copies the whole database to `~/Backups/lichen` nightly on `tock` (launchd job beside it). Live at lichen.keatonelvins.com
+- `worker/` — Cloudflare Worker + single SQLite Durable Object (`cf dev`, `cf build`, `cf deploy --secrets-file ~/.config/lichen/worker-secrets.env`). Storage and sync only: Workers Free on a 10 ms CPU budget. `worker/scripts/backup.sh` copies the whole database to `~/Backups/lichen` nightly on `tock` (launchd job beside it). Live at lichen.keatonelvins.com
 - `cli/` — `lichen` CLI (`vp pack && vp install -g ~/ws/lichen/cli`; run `lichen --help` for commands/exit codes; auth lives in `~/.config/lichen/config.json`).
-- `apple/` — SwiftUI multiplatform (macOS/iOS 26+) + Share Extension + `Packages/LichenKit` (`GRDB` + TextKit 2). Edit `apple/project.yml` and run `xcodegen generate` rather than editing the generated `.xcodeproj`.
+- `apple/` — SwiftUI multiplatform (macOS/iOS 26+) + Share Extension + `Packages/LichenKit` (`GRDB` + TextKit 2).
 - Bundled font: `Kozo-Regular.ttf` from `~/ws/kozo/fonts/`.
 - Debug vs. Release isolation: Debug builds use `.debug` bundle ID, Keychain service, and `Application Support/Lichen-Debug/` so Xcode runs never hijack `hyper+L` or touch `~/Applications/Lichen.app`.
 
 ## Design
 
 - **Plain text for writing:** notes and journal days are pure plain text (no inline markdown hiding or checkboxes); Cuts are clean Markdown rendered in a Kozo reader by default and editable via `⌘⇧E`.
-- **Three colors only** (no grey washes, cards, borders, hairlines, or shadows): Light (`#ffffff` / `#000000` / `#595959`, e-ink ready) and Dark (`#000000` / `#fbfbfa` / `#82827d`).
+- **Three colors only**: Light (`#ffffff` / `#000000` / `#595959`) and Dark (`#000000` / `#fbfbfa` / `#82827d`).
 - **One typeface & grid:** `Kozo` Regular only (`font-synthesis: none`), `15px/24px` everywhere; lowercase unpunctuated chrome; silent unless broken (`(unsynced)` only after minutes stuck).
 - **Mac symmetric spine:** `13ch | 70ch | 13ch` with `40px` gaps and `48px` top margin; below `1024pt` it switches to the iPhone single-column layout without moving text or losing editor focus/undo.
 - **Shortcuts:** Mac commands use `⌘` only — never alias `⌃` so native Emacs editor bindings (`⌃A/E/K/N/P`) stay intact.
