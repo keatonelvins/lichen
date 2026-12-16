@@ -55,7 +55,7 @@ targets:
         ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # Paid Apple Developer entitlements (enabled via scripts/enable-paid-team.sh once Team ID is active):
+        # needs the paid team. also add it to the share extension, with Lichen-Debug.entitlements for debug builds
         # CODE_SIGN_ENTITLEMENTS: Entitlements/Lichen.entitlements
         # xcodegen's default LD_RUNPATH_SEARCH_PATHS uses the iOS bundle layout, omitting Contents/Frameworks on macOS.
         LD_RUNPATH_SEARCH_PATHS:
