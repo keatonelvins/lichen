@@ -19,7 +19,7 @@ extension NSAttributedString {
 			from = NSMaxRange(newline)
 		}
 		copied.append(text.substring(from: from))
-		return copied as String
+		return (copied as String).replacingOccurrences(of: "\u{2028}", with: "\n")
 	}
 }
 
@@ -117,9 +117,8 @@ final class ReaderNSTextView: LichenTextView {
 	func contentHeight(forWidth width: CGFloat) -> CGFloat {
 		if let height = heights[width] { return height }
 		guard let textLayoutManager, let contentManager = textLayoutManager.textContentManager else { return 0 }
-		if let container = textContainer, container.containerSize.width != width {
-			container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-		}
+		// Layout wraps to the view's own width, whatever the container says.
+		if frame.width != width { setFrameSize(NSSize(width: width, height: frame.height)) }
 		textLayoutManager.ensureLayout(for: contentManager.documentRange)
 		let height = ceil(textLayoutManager.usageBoundsForTextContainer.height)
 		heights[width] = height

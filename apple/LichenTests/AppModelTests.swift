@@ -542,55 +542,51 @@ struct AppModelTests {
 		#expect(model.activeNote?.id == "N1")
 	}
 
-	@Test
-	func `markdown parser terminates on bare hashtags and parses lists, images, and rules`() {
-		let md = """
-		# Real Heading
-
-		#hashtag without space
-		###
-
-		1. First ordered item
-		2. Second ordered item
-
-		- Unordered bullet
-
-		---
-
-		[![diagram](https://example.org/diagram.png)](https://example.org/post)
-
-		> Quoted insight
-
-		```swift
-		let x = 1
-		```
-		"""
-		let blocks = MarkdownBlock.parse(md)
-		#expect(blocks.count == 9)
-		if case .heading(_, 1, "Real Heading") = blocks[0] {} else { Issue.record("Expected heading at 0") }
-		if case .paragraph(_, let text) = blocks[1] {
-			#expect(text.contains("#hashtag without space"))
-			#expect(text.contains("###"))
-		} else {
-			Issue.record("Expected paragraph at 1")
+	/// What the reader shows, one line per paragraph, with `_` for each cell of indent.
+	private func shown(_ markdown: String) -> [String] {
+		MarkdownSegment.segments(for: markdown).flatMap { segment -> [String] in
+			switch segment {
+			case .prose(_, let text, _, _):
+				var lines: [String] = []
+				(text.string as NSString).enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) { line, range, _, _ in
+					let style = text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+					let cells = Int((style?.firstLineHeadIndent ?? 0) / LichenMetrics.kozoCellWidth)
+					lines.append(String(repeating: "_", count: cells) + (line ?? ""))
+				}
+				return lines
+			case .wide(_, let text, _): return text.components(separatedBy: "\n").map { "|" + $0 }
+			case .image(_, let url, let alt): return ["image \(url.absoluteString) \(alt)"]
+			case .space: return ["space"]
+			}
 		}
-		if case .listItem(_, "1.", "First ordered item") = blocks[2] {} else { Issue.record("Expected ordered item 1") }
-		if case .listItem(_, "2.", "Second ordered item") = blocks[3] {} else { Issue.record("Expected ordered item 2") }
-		if case .listItem(_, "–", "Unordered bullet") = blocks[4] {} else { Issue.record("Expected unordered item") }
-		if case .thematicBreak = blocks[5] {} else { Issue.record("Expected thematic break") }
-		if case .image(_, let url, "diagram") = blocks[6] {
-			#expect(url.absoluteString == "https://example.org/diagram.png")
-		} else {
-			Issue.record("Expected linked image")
+	}
+
+	@Test func `reader shows common markdown as it was written`() {
+		#expect(shown("## 1\\. Title\n\n#hashtag\n###") == ["1. Title", "#hashtag"])
+		#expect(shown("> one\n>\n> two") == ["__one", "__two"])
+		#expect(shown("- a\n  - nested\n- b\n\n  more of b\n\n3. three") == ["– a", "__– nested", "– b", "__more of b", "3. three"])
+		#expect(shown("roses  \nviolets\nare blue") == ["roses\u{2028}violets are blue"])
+		#expect(shown("| Name | Size |\n| - | - |\n| one | |\n| three | 33 |") == ["|Name   Size", "|", "|one        ", "|three  33  "])
+		#expect(shown("[![a map](https://x.org/m.png)](https://x.org/post) after") == ["image https://x.org/m.png a map", " after"])
+		#expect(shown("```swift\nlet x = 1\n  y\n```") == ["|let x = 1", "|  y"])
+	}
+
+	@Test func `reader only links to the web`() throws {
+		guard case .prose(_, let text, _, _) = MarkdownSegment.segments(for: "[a](https://x.org) [b](shortcuts://run) [c](file:///etc)").first else {
+			Issue.record("Expected prose")
+			return
 		}
-		if case .blockquote(_, "Quoted insight") = blocks[7] {} else { Issue.record("Expected blockquote") }
-		if case .code(_, "let x = 1") = blocks[8] {} else { Issue.record("Expected code block") }
+		var links: [String] = []
+		text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+			if let url = value as? URL { links.append(url.absoluteString) }
+		}
+		#expect(links == ["https://x.org"])
 	}
 
 	@Test
 	func `reader keeps prose in one selectable run, split only by code and images`() throws {
 		let md = "# Title\n\nOne\n\n---\n\n- a\n- b\n\n```\ncode\n```\n\nTwo"
-		let segments = MarkdownSegment.segments(for: MarkdownBlock.parse(md))
+		let segments = MarkdownSegment.segments(for: md)
 		#expect(segments.count == 3)
 		guard case .prose(_, let text, let top, let bottom) = segments[0] else {
 			Issue.record("Expected a prose run first")
@@ -608,7 +604,7 @@ struct AppModelTests {
 		// Copying puts a blank line wherever the reader shows a gap, and leaves list items adjacent.
 		#expect(text.textWithParagraphGaps == "Title\n\nOne\n\n– a\n– b")
 		#expect(text.attributedSubstring(from: NSRange(location: 0, length: 6)).textWithParagraphGaps == "Title\n")
-		if case .code(_, "code") = segments[1] {} else { Issue.record("Expected the code block second") }
+		if case .wide(_, "code", .muted) = segments[1] {} else { Issue.record("Expected the code block second") }
 		if case .prose(_, let rest, _, _) = segments[2] { #expect(rest.string == "Two") } else { Issue.record("Expected a prose run last") }
 	}
 
@@ -726,6 +722,21 @@ struct AppModelTests {
 		#expect(!model.paletteOpen)
 		#expect(window.firstResponder === editor)
 		#expect(editor.selectedRange().location == 4)
+	}
+
+	@Test(.timeLimit(.minutes(1)))
+	func `a long cut is shown whole`() async throws {
+		let model = try makeIsolatedModel()
+		let body = Array(repeating: String(repeating: "word ", count: 40), count: 12).joined(separator: "\n\n")
+		try await seedNotes([Note(id: "C8", slug: "whole", space: .cut, title: "whole", body: body, rev: 1)], in: model.database)
+		model.reloadLocalData()
+		model.navigate(to: .note("C8", fromTrash: false))
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+		window.contentView = NSHostingView(rootView: MacRootView(model: model, metrics: MacWindowMetrics()))
+		let reader = try #require(await view(ReaderNSTextView.self, in: window) { $0.frame.height > 0 })
+		let layout = try #require(reader.textLayoutManager)
+		layout.ensureLayout(for: layout.documentRange)
+		#expect(reader.frame.height == layout.usageBoundsForTextContainer.height)
 	}
 
 	@Test(.timeLimit(.minutes(1)))
@@ -982,6 +993,24 @@ struct AppModelTests {
 			try? await Task.sleep(for: .milliseconds(20))
 		}
 		return nil
+	}
+
+	@Test(.timeLimit(.minutes(1)))
+	func `a long cut is shown whole`() async throws {
+		let model = try makeIsolatedModel()
+		let body = Array(repeating: String(repeating: "word ", count: 40), count: 12).joined(separator: "\n\n")
+		try await seedNotes([Note(id: "C8", slug: "whole", space: .cut, title: "whole", body: body, rev: 1)], in: model.database)
+		model.reloadLocalData()
+		model.navigate(to: .note("C8", fromTrash: false))
+		let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+		let window = UIWindow(windowScene: scene)
+		window.rootViewController = UIHostingController(rootView: PhoneRootView(model: model))
+		window.makeKeyAndVisible()
+		defer { window.isHidden = true }
+		let reader = try #require(await uiView(ReaderUITextView.self, in: window) { $0.frame.height > 0 })
+		let layout = try #require(reader.textLayoutManager)
+		layout.ensureLayout(for: layout.documentRange)
+		#expect(reader.frame.height >= layout.usageBoundsForTextContainer.height)
 	}
 
 	@Test(.timeLimit(.minutes(1)))
