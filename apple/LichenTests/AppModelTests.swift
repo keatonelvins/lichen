@@ -189,8 +189,8 @@ struct AppModelTests {
 
 		let firstClaim = try await db.claimPendingMutations()
 		let firstWire = try JSONDecoder().decode(NoteMutationWire.self, from: Data(try #require(firstClaim.first).payloadJSON.utf8))
-		#expect(firstWire.body == "unsynced draft text")
-		#expect(firstWire.snapshotBefore == nil)
+		#expect(firstWire.patch.body == "unsynced draft text")
+		#expect(firstWire.patch.snapshotBefore == nil)
 
 		// Simulate server applying first mutation so restore advances and sends next
 		let appliedResult = try JSONDecoder().decode(
@@ -198,7 +198,6 @@ struct AppModelTests {
 			from: Data(#"{"mutation_id":"\#(firstWire.mutationID)","status":"applied","entity":"note","entity_id":"H1","slug":"essay","rev":5}"#.utf8)
 		)
 		try await db.applySyncPage(
-			sentMutations: firstClaim,
 			results: [appliedResult],
 			changes: [],
 			nextSinceRev: 5,
@@ -206,8 +205,8 @@ struct AppModelTests {
 		)
 		let secondClaim = try await db.claimPendingMutations()
 		let secondWire = try JSONDecoder().decode(NoteMutationWire.self, from: Data(try #require(secondClaim.first).payloadJSON.utf8))
-		#expect(secondWire.body == "older text")
-		#expect(secondWire.snapshotBefore == true)
+		#expect(secondWire.patch.body == "older text")
+		#expect(secondWire.patch.snapshotBefore == true)
 		#expect(secondWire.baseRev == 5)
 	}
 
@@ -232,28 +231,6 @@ struct AppModelTests {
 		model.openOrCreateTodayJournal(focusBody: false)
 		#expect(model.activeNote?.id == jID)
 		#expect(model.activeNote?.isDeleted == false)
-
-		// Never-synced trashed note purges locally even when offline/signed out; synced trashed note stays until online
-		model.createNewNote(initialTitle: "Unsynced Trash")
-		let unsyncedID = try #require(model.activeNote?.id)
-		model.deleteNote(id: unsyncedID)
-		model.permanentDeleteNote(id: unsyncedID)
-		try await Task.sleep(for: .milliseconds(50))
-		#expect(try db.fetchNote(id: unsyncedID) == nil)
-
-		let syncedTrashed = Note(
-			id: "01SYNCEDTRASH",
-			slug: "synced-trash",
-			space: .note,
-			title: "Synced Trash",
-			body: "server copy",
-			rev: 4,
-			deletedAt: "2026-12-03T00:00:00Z"
-		)
-		try await seedNotes([syncedTrashed], in: db)
-		model.permanentDeleteNote(id: "01SYNCEDTRASH")
-		try await Task.sleep(for: .milliseconds(50))
-		#expect(try db.fetchNote(id: "01SYNCEDTRASH") != nil)
 	}
 
 	@Test
@@ -286,13 +263,11 @@ struct AppModelTests {
 		// Two back-to-back submits (e.g. double Return) must only clip once and show inline pending row.
 		model.clipURL("https://example.org/essay")
 		model.clipURL("https://example.org/essay")
-		#expect(model.isClippingURL)
 		#expect(model.currentRoute == .list(.cut))
 		#expect(model.pendingClips.count == 1)
 		#expect(model.pendingClips.first?.failedMessage == nil)
 
 		try await Task.sleep(for: .milliseconds(250))
-		#expect(!model.isClippingURL)
 		#expect(model.pendingClips.isEmpty)
 		#expect(extractCount.withLock { $0 } == 1)
 		#expect(transport.savedMutationIDs.withLock { $0.count } == 1)
@@ -771,7 +746,7 @@ struct AppModelTests {
 		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled], backing: .buffered, defer: true)
 		window.contentView = NSHostingView(rootView: MacRootView(model: model, metrics: MacWindowMetrics()))
 		let editor = try #require(await view(LichenNSTextView.self, in: window) { $0.string == body })
-		let baseSize = try #require((editor.baseAttributes[.font] as? NSFont)?.pointSize)
+		let baseSize = LichenMetrics.kozoSize
 		var opened: [String] = []
 		editor.openLink = { opened.append($0.absoluteString) }
 
@@ -811,6 +786,7 @@ struct AppModelTests {
 
 		// Blurred: the hidden parts take no space, clicks open links, and blank space beside or below one doesn't.
 		#expect(abs(width(crowdsupply.range) - width(crowdsupplyShort)) < 3)
+		#expect(everyFontIsBase())
 		try click(center(crowdsupplyShort))
 		try click(center(links[1].range))
 		#expect(opened == [longURL, "https://mouthwash.studio"])
@@ -904,6 +880,26 @@ struct AppModelTests {
 		model.navigate(to: .note("N2", fromTrash: false))
 		let beta = try #require(await view(LichenFieldTextView.self, in: window) { $0.string == "Beta" })
 		#expect(beta.undoManager?.canUndo != true)
+	}
+
+	@Test
+	func `undoing a paste with line breaks puts the mac title back`() async throws {
+		let model = try makeIsolatedModel()
+		try await seedNotes([Note(id: "N1", slug: "title", space: .note, title: "Title", body: "", rev: 1)], in: model.database)
+		model.navigate(to: .note("N1", fromTrash: false))
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720), styleMask: [.titled], backing: .buffered, defer: true)
+		window.contentView = NSHostingView(rootView: MacRootView(model: model, metrics: MacWindowMetrics()))
+		let title = try #require(await view(LichenFieldTextView.self, in: window) { $0.string == "Title" })
+		window.makeFirstResponder(title)
+		title.setSelectedRange(NSRange(location: 2, length: 0))
+		let pasteboard = NSPasteboard.withUniqueName()
+		pasteboard.setString("a\r\nb\nc", forType: .string)
+		#expect(title.readSelection(from: pasteboard))
+		#expect(model.editorTitle == "Tia b ctle")
+		#expect(title.selectedRange().location == 7)
+		try await Task.sleep(for: .milliseconds(50)) // let SwiftUI re-render, as it does between keystrokes
+		title.undoManager?.undo()
+		#expect(model.editorTitle == "Title")
 	}
 
 	@Test

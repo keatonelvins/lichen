@@ -5,8 +5,7 @@ import AppKit
 import Observation
 import Synchronization
 
-/// Opens SQLite and reads initial note summaries on a background thread while AppKit initializes
-/// `NSApplication.shared` on the main thread, hiding local DB I/O behind WindowServer startup.
+/// Reads the database on another thread while AppKit starts, so the first frame has notes.
 private final class StartupPreloader: Sendable {
 	private let semaphore = DispatchSemaphore(value: 0)
 	private let storage = Mutex<PreloadedStore?>(nil)
@@ -35,14 +34,13 @@ private final class StartupPreloader: Sendable {
 @main
 enum LichenMacEntry {
 	static func main() {
-		// Render Kozo at its true outline weight (pure grayscale AA) instead of CoreGraphics's
-		// LCD stem dilation, matching terminal renderers like Rex.
+		// Font smoothing thickens Kozo's strokes.
 		UserDefaults.standard.register(defaults: [
 			"CGFontRenderingFontSmoothingDisabled": true,
 			"AppleFontSmoothing": 0,
 		])
 
-		// Keep unit-test host runs headless and side-effect free.
+		// Unit tests get no window, menus, or database.
 		if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
 			let app = NSApplication.shared
 			let testDelegate = TestHostAppDelegate()
@@ -53,7 +51,6 @@ enum LichenMacEntry {
 			return
 		}
 
-		// Kick off DB open + summary read immediately in parallel with NSApplication startup.
 		let preloader = StartupPreloader.start()
 
 		let app = NSApplication.shared
@@ -85,7 +82,7 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 
 	func applicationWillFinishLaunching(_ notification: Notification) {
 		let store = preloader.wait()
-		let model = AppModel(preloaded: store, deferCredentialsLoad: true, noteSessions: .onDisk())
+		let model = AppModel(preloaded: store, noteSessions: .onDisk())
 		self.model = model
 
 		if !pendingURLs.isEmpty {
@@ -133,7 +130,7 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 		NSApp.activate(ignoringOtherApps: true)
 		observeAppearanceChanges()
 
-		// Defer menu bar, keyboard monitor, and async Keychain/sync until right after the first frame commits.
+		// After the first frame, so none of this delays it.
 		DispatchQueue.main.async { [weak self] in
 			guard let self, let model = self.model else { return }
 			let keyboard = MacKeyboardController(model: model)
@@ -231,7 +228,6 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 	private func buildMainMenu() -> NSMenu {
 		let mainMenu = NSMenu()
 
-		// App menu
 		let appMenuItem = NSMenuItem()
 		let appMenu = NSMenu(title: "Lichen")
 		appMenu.addItem(withTitle: "About Lichen", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
@@ -245,7 +241,6 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 		appMenuItem.submenu = appMenu
 		mainMenu.addItem(appMenuItem)
 
-		// File menu
 		let fileMenuItem = NSMenuItem()
 		let fileMenu = NSMenu(title: "File")
 		fileMenu.addItem(makeItem("New Note", action: #selector(newNoteAction), key: "n"))
@@ -257,7 +252,7 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 		fileMenuItem.submenu = fileMenu
 		mainMenu.addItem(fileMenuItem)
 
-		// Edit menu (keeps native NSTextView editing shortcuts working)
+		// Text views get `⌘C`, `⌘V`, and the rest from these items.
 		let editMenuItem = NSMenuItem()
 		let editMenu = NSMenu(title: "Edit")
 		editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -271,7 +266,6 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 		editMenuItem.submenu = editMenu
 		mainMenu.addItem(editMenuItem)
 
-		// Navigate menu
 		let navMenuItem = NSMenuItem()
 		let navMenu = NSMenu(title: "Navigate")
 		navMenu.addItem(makeItem("Notes", action: #selector(openNotesAction), key: "1"))
@@ -288,7 +282,6 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 		navMenuItem.submenu = navMenu
 		mainMenu.addItem(navMenuItem)
 
-		// Window menu
 		let windowMenuItem = NSMenuItem()
 		let windowMenu = NSMenu(title: "Window")
 		windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -299,7 +292,6 @@ private final class LichenMacAppDelegate: NSObject, NSApplicationDelegate, NSWin
 		mainMenu.addItem(windowMenuItem)
 		NSApp.windowsMenu = windowMenu
 
-		// Help menu
 		let helpMenuItem = NSMenuItem()
 		let helpMenu = NSMenu(title: "Help")
 		helpMenu.addItem(makeItem("Keys Reference", action: #selector(keysReferenceAction), key: ""))
@@ -397,7 +389,7 @@ import UIKit
 
 @main
 struct LichenApp: App {
-	@State private var model = AppModel(deferCredentialsLoad: true, noteSessions: .onDisk())
+	@State private var model = AppModel(noteSessions: .onDisk())
 	@Environment(\.scenePhase) private var scenePhase
 
 	var body: some Scene {
@@ -422,8 +414,7 @@ struct LichenApp: App {
 	}
 
 	private func applyWindowAppearance(_ appearance: AppAppearance) {
-		// `.preferredColorScheme(nil)` alone does not reliably revert `UIWindow.overrideUserInterfaceStyle`
-		// back to `.unspecified` after `.light`/`.dark` was active, so sync UIKit windows explicitly.
+		// `.preferredColorScheme(nil)` doesn't reliably go back to the system's after light or dark.
 		let style = appearance.userInterfaceStyle
 		for scene in UIApplication.shared.connectedScenes {
 			guard let windowScene = scene as? UIWindowScene else { continue }

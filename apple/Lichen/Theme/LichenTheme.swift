@@ -92,12 +92,8 @@ struct LineSetting {
 }
 
 extension View {
-	/// Sets wrapped lines exactly `pitch` apart and leaves everything else where the font puts it: the first
-	/// baseline one ascent below the top, one descent below the last.
-	///
-	/// `.lineSpacing` can't do this. It adds to the font's own line (1.2em in Kozo), so
-	/// `.lineSpacing(24 - 15)` gives 27pt lines, and it can't go below 1.2em at all. `.lineHeight(.exact)`
-	/// gives the pitch, but puts the first baseline one font size down, so the padding moves it back.
+	/// Lines `pitch` apart, the first baseline one ascent below the top. `.lineSpacing` can't go below the font's own
+	/// line, and `.lineHeight(.exact)` puts the first baseline one font size down, which the padding undoes.
 	func lines(_ setting: LineSetting) -> some View {
 		lineHeight(.exact(points: setting.pitch))
 			.padding(.top, setting.ascent - setting.size)

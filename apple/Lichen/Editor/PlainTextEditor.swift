@@ -23,6 +23,28 @@ extension NSTextLayoutManager {
 	}
 }
 
+extension NSTextParagraph {
+	/// `range` of a note as drawn while you aren't editing it, or `nil` if no link in it needs shortening.
+	/// The hidden parts stay in place at no size, since a paragraph has to be as long as the text it stands for.
+	convenience init?(shortening links: [NoteLink], in storage: NSTextStorage, range: NSRange) {
+		let hidden = links.flatMap(\.hiddenRanges).map { NSIntersectionRange($0, range) }.filter { $0.length > 0 }
+		guard !hidden.isEmpty else { return nil }
+		#if os(macOS)
+		let clear = NSColor.clear
+		#else
+		let clear = UIColor.clear
+		#endif
+		let drawn = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+		for part in hidden {
+			drawn.addAttributes(
+				[.font: Typeface.kozo.platformFont(size: 0.01), .foregroundColor: clear],
+				range: NSRange(location: part.location - range.location, length: part.length)
+			)
+		}
+		self.init(attributedString: drawn)
+	}
+}
+
 /// The server refuses a body past this size, and the app would then drop the edit. So an edit that
 /// would grow a note past it is refused where it is typed or pasted.
 enum NoteBodyLimit {
@@ -37,9 +59,7 @@ enum NoteBodyLimit {
 	}
 }
 
-/// Computes the minimal UTF-16 replacement range `(range, replacement)` to transform `old` into `new`
-/// so in-place remote sync updates can be applied through the native `UndoManager` without resetting
-/// undo history or jumping the caret.
+/// The smallest edit that turns `old` into `new`, so a sync can change open text and keep its undo history and caret.
 enum MinimalTextDiff {
 	static func diffUTF16(from old: String, to new: String) -> (range: NSRange, replacement: String)? {
 		guard old != new else { return nil }
@@ -84,9 +104,6 @@ enum MinimalTextDiff {
 #if os(macOS)
 import AppKit
 
-/// Thin native TextKit 2 `NSTextView` wrapper: pure plain text, rock-solid native `UndoManager`,
-/// exact Kozo line rhythm, Tab/Shift-Tab indentation, `↑` at index 0 climbing to title,
-/// IME-safe minimal-diff reloads, and untouched native macOS Emacs bindings (`⌃A/E/K/N/P`).
 struct PlainTextEditor: NSViewRepresentable {
 	let documentID: String
 	let text: String
@@ -110,6 +127,7 @@ struct PlainTextEditor: NSViewRepresentable {
 		let textView = LichenNSTextView(usingTextLayoutManager: true)
 		textView.delegate = context.coordinator
 		context.coordinator.textView = textView
+		textView.textContentStorage?.delegate = textView
 		textView.onFocus = context.environment.focusRequestHandled
 		textView.isRichText = false
 		textView.importsGraphics = false
@@ -261,7 +279,6 @@ struct PlainTextEditor: NSViewRepresentable {
 		textView.textColor = NSColor(resource: .ink)
 		textView.defaultParagraphStyle = paragraph
 		textView.typingAttributes = attrs
-		textView.baseAttributes = attrs
 		if let storage = textView.textStorage, storage.length > 0 {
 			storage.setAttributes(attrs, range: NSRange(location: 0, length: storage.length))
 		}
@@ -310,8 +327,6 @@ struct PlainTextEditor: NSViewRepresentable {
 		@objc private func undoDidChangeText() {
 			guard let textView else { return }
 			report(textView)
-			// Undone text returns in the style it was removed in, maybe a hidden link's; restyle it all.
-			textView.updateLinkDisplay(rebase: true)
 		}
 
 		private func report(_ textView: LichenNSTextView) {
@@ -433,9 +448,7 @@ class LichenTextView: NSTextView {
 	}
 }
 
-final class LichenNSTextView: LichenTextView {
-	/// The editor's typography; shortened links are drawn back to it when the note is focused.
-	var baseAttributes: [NSAttributedString.Key: Any] = [:]
+final class LichenNSTextView: LichenTextView, NSTextContentStorageDelegate {
 	/// Off for Cut Markdown editing, which shows its source as written.
 	var shortensLinks = true
 	var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -468,28 +481,18 @@ final class LichenNSTextView: LichenTextView {
 		updateLinkDisplay(focused: focused)
 	}
 
-	/// While blurred, shrinks each long link's scheme, `www.`, and path to nothing, so
-	/// `https://www.crowdsupply.com/modos-tech/…` reads `crowdsupply.com`. Only attributes change:
-	/// the text, and so the saved note, always keeps the whole URL.
-	/// `rebase` restyles the whole text even with nothing to shorten (undo can restore hidden-styled text).
-	func updateLinkDisplay(focused: Bool? = nil, rebase: Bool = false) {
-		let shorten = shortensLinks && !(focused ?? isFocused) && !baseAttributes.isEmpty
-		let hidden = shorten ? links.flatMap(\.hiddenRanges) : []
-		guard rebase || !hidden.isEmpty || showsShortLinks, !baseAttributes.isEmpty, let storage = textStorage else { return }
-		storage.beginEditing()
-		storage.setAttributes(baseAttributes, range: NSRange(location: 0, length: storage.length))
-		if let font = baseAttributes[.font] as? NSFont {
-			let invisible: [NSAttributedString.Key: Any] = [
-				.font: NSFont(descriptor: font.fontDescriptor, size: 0.01) ?? NSFont.systemFont(ofSize: 0.01),
-				.foregroundColor: NSColor.clear,
-			]
-			for range in hidden {
-				storage.addAttributes(invisible, range: range)
-			}
-		}
-		storage.endEditing()
-		showsShortLinks = !hidden.isEmpty
+	/// While blurred, `https://www.crowdsupply.com/modos-tech/…` is drawn as `crowdsupply.com`.
+	func updateLinkDisplay(focused: Bool? = nil) {
+		let shorten = shortensLinks && !(focused ?? isFocused)
+		guard shorten != showsShortLinks, let textStorage else { return }
+		showsShortLinks = shorten
+		textStorage.edited(.editedAttributes, range: NSRange(location: 0, length: textStorage.length), changeInLength: 0)
 		invalidateIntrinsicContentSize()
+	}
+
+	func textContentStorage(_ textContentStorage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
+		guard showsShortLinks, let textStorage else { return nil }
+		return NSTextParagraph(shortening: links, in: textStorage, range: range)
 	}
 
 	/// The link drawn under `point`. Hit-tests only the fragment at `point` so pointer moves never
@@ -605,9 +608,6 @@ final class LichenNSTextView: LichenTextView {
 #else
 import UIKit
 
-/// Thin native TextKit 2 `UITextView` wrapper: pure plain text, native `UndoManager`,
-/// exact Kozo line rhythm on loaded text, hardware-keyboard Tab 2-space indent,
-/// `keyboardAppearance` matched to Light/Dark theme, and IME-safe minimal-diff reloads.
 struct PlainTextEditor: UIViewRepresentable {
 	let documentID: String
 	let text: String
@@ -627,6 +627,7 @@ struct PlainTextEditor: UIViewRepresentable {
 		// Swift's initialization of the subclass's stored properties.
 		let textView = LichenUITextView(frame: .zero, textContainer: nil)
 		textView.delegate = context.coordinator
+		(textView.textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate = textView
 		textView.backgroundColor = .clear
 		textView.isScrollEnabled = false
 		textView.textContainerInset = .zero
@@ -800,12 +801,9 @@ struct PlainTextEditor: UIViewRepresentable {
 	}
 }
 
-/// Reading (keyboard down) and editing are explicit states, not first-responder status: a read-only
-/// text view also becomes first responder while you select text to copy.
-/// - Reading: read-only, so the system's own link taps and long-press previews work; long links show
-///   shortened (as on Mac) and a tap on plain text starts editing right there.
-/// - Editing: links show whole and a tap places the caret, as in any text.
-final class LichenUITextView: UITextView {
+/// Reading is read-only, so the system handles link taps and previews. It isn't the same as being first
+/// responder, which a read-only view also becomes while you select text to copy.
+final class LichenUITextView: UITextView, NSTextContentStorageDelegate {
 	/// The model's say (a trashed note can't be edited); links still open either way.
 	var allowsEditing = true {
 		didSet { isEditable = isEditingNote && allowsEditing }
@@ -846,10 +844,8 @@ final class LichenUITextView: UITextView {
 		change = change == .none && onlyAdds && (1...64).contains(added) ? .typed : .other
 	}
 
-	/// The text's height at `width`. `UITextView.sizeThatFits` lays the whole note out again on every call,
-	/// and SwiftUI asks after every save and sync as well as every keystroke. So the last answer is kept
-	/// while nothing changes, and typed text is measured from the layout TextKit 2 already holds. Anything
-	/// else goes to UIKit: after deletions or several edits in a row TextKit 2's own measure can be wrong.
+	/// `sizeThatFits` lays the whole note out on every call, so typing is measured from the layout TextKit 2
+	/// already holds. Other edits still use it, because TextKit 2's own measure can be wrong after them.
 	func computedContentHeight(forWidth width: CGFloat) -> CGFloat {
 		defer { change = .none }
 		if let measured, measured.width == width {
@@ -933,30 +929,28 @@ final class LichenUITextView: UITextView {
 		return ok
 	}
 
-	/// Reading: links get the link attribute (on the part shown) and long ones shrink their scheme, `www.`,
-	/// and path past two parts to nothing. Editing: plain base style. Only attributes change; the text,
-	/// and so the saved note, always keeps the whole URL. `rebase` restyles even with no links.
-	func updateLinkDisplay(rebase: Bool = false) {
+	/// Reading: links can be tapped, and long ones are drawn short. Editing: plain text.
+	func updateLinkDisplay() {
 		let shown = isEditingNote ? [] : links
-		guard rebase || !shown.isEmpty || decoratesLinks, !baseAttributes.isEmpty else { return }
+		guard !shown.isEmpty || decoratesLinks, !baseAttributes.isEmpty else { return }
 		let storage = textStorage
 		let selection = selectedRange
 		storage.beginEditing()
 		storage.setAttributes(baseAttributes, range: NSRange(location: 0, length: storage.length))
-		let font = baseAttributes[.font] as? UIFont
 		for link in shown {
 			storage.addAttribute(.link, value: link.url, range: shortensLinks ? link.shortRange ?? link.range : link.range)
-			guard shortensLinks, let font else { continue }
-			for range in link.hiddenRanges {
-				storage.addAttributes([.font: UIFont(descriptor: font.fontDescriptor, size: 0.01), .foregroundColor: UIColor.clear], range: range)
-			}
 		}
 		storage.endEditing()
 		selectedRange = selection
 		decoratesLinks = !shown.isEmpty
-		// UITextView has no plain-text mode; never let typing pick up a link or hidden style.
+		// UITextView has no plain-text mode; never let typing pick up a link.
 		typingAttributes = baseAttributes
 		invalidateIntrinsicContentSize()
+	}
+
+	func textContentStorage(_ textContentStorage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
+		guard shortensLinks, !isEditingNote else { return nil }
+		return NSTextParagraph(shortening: links, in: textStorage, range: range)
 	}
 
 	/// The link drawn under `point`, hit-testing only the fragment at `point` so taps beside a short line still edit.

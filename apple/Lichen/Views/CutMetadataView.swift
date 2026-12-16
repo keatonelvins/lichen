@@ -2,7 +2,6 @@ import LichenCore
 import LichenShared
 import SwiftUI
 
-/// Single quiet muted metadata line under the Cut title.
 struct CutInlineMetadataRow: View {
 	let author: String?
 	let sourceURL: String?

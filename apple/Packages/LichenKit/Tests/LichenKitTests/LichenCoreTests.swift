@@ -33,30 +33,6 @@ struct LichenSharedTests {
 		let remaining = try inbox.listPending()
 		#expect(remaining == [c2])
 	}
-
-	@Test func `fast ISO-8601 parser matches Foundation across UTC, fractional, leap-day, offset, and invalid timestamps`() throws {
-		let samples = [
-			"1970-01-01T00:00:00Z",
-			"2024-02-29T23:59:59.5Z",
-			"2026-12-04T18:30:45.123Z",
-			"2026-12-04T18:30:45Z",
-			"2026-12-04T10:30:45-08:00",
-		]
-		let withFrac = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-		let withoutFrac = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
-
-		for sample in samples {
-			let expected = (try? withFrac.parse(sample)) ?? (try? withoutFrac.parse(sample))
-			let actual = try #require(LichenDate.parseISO8601(sample), "Failed parsing \(sample)")
-			let expectedDate = try #require(expected)
-			#expect(abs(actual.timeIntervalSince1970 - expectedDate.timeIntervalSince1970) < 0.001)
-		}
-
-		// Invalid calendar dates and malformed strings must return nil
-		#expect(LichenDate.parseISO8601("2025-02-29T00:00:00Z") == nil)
-		#expect(LichenDate.parseISO8601("2026-13-01T00:00:00Z") == nil)
-		#expect(LichenDate.parseISO8601("not-a-date") == nil)
-	}
 }
 
 struct TextDiffAndSearchTests {
@@ -127,7 +103,7 @@ struct TextDiffAndSearchTests {
 			("xyz", "notes", nil),
 		]
 		for c in cases {
-			#expect(SearchRank.title(query: c.query, text: c.text) == c.rank, "\(c.query) in \(c.text)")
+			#expect(SearchRank.title(query: .init(c.query), text: c.text) == c.rank, "\(c.query) in \(c.text)")
 		}
 	}
 }
@@ -167,8 +143,8 @@ struct DatabaseAndSyncEngineTests {
 		let decodedWire = try JSONDecoder().decode(NoteMutationWire.self, from: Data(firstMutation.payloadJSON.utf8))
 		#expect(decodedWire.mutationID == firstMutation.mutationID)
 		#expect(decodedWire.baseRev == 3)
-		#expect(decodedWire.body == "Edit 2 reflective e-ink.")
-		#expect(decodedWire.snapshotBefore == nil)
+		#expect(decodedWire.patch.body == "Edit 2 reflective e-ink.")
+		#expect(decodedWire.patch.snapshotBefore == nil)
 
 		// Edit while M1 is in-flight queues M2 separately
 		try db.saveLocalNote(syncedNote, patch: NotePatch(id: "01N1", title: "Updated Spine"))
@@ -191,8 +167,7 @@ struct DatabaseAndSyncEngineTests {
 		#expect(try await db.pendingMutationCount() == 5)
 	}
 
-	@Test func `duplicate results rebase follow-ups, 401 preserves queued clips, and v2_distill migrates legacy DB`() async throws {
-		// 1. Duplicate result rebases follow-up mutation (including CRLF body normalization)
+	@Test func `a retried edit's duplicate result moves the next edit onto its rev`() async throws {
 		let db = try LichenDatabase.inMemory()
 		let baseNote = Note(id: "01D1", slug: "dup", space: .note, title: "Dup", body: "v1", rev: 2)
 		try await db.applyAuthoritativeNote(baseNote, force: true)
@@ -202,7 +177,6 @@ struct DatabaseAndSyncEngineTests {
 
 		let remoteAfterM1 = Note(id: "01D1", slug: "dup", space: .note, title: "Dup", body: "line1\nline2", rev: 5)
 		try await db.applySyncPage(
-			sentMutations: [m1],
 			results: [SyncMutationResultDTO(mutationID: m1.mutationID, status: "duplicate", originalStatus: "applied", entity: "note", entityID: "01D1", slug: "dup", rev: 5, error: nil)],
 			changes: [SyncChangeDTO(entity: "note", data: remoteAfterM1)],
 			nextSinceRev: 5,
@@ -212,18 +186,22 @@ struct DatabaseAndSyncEngineTests {
 		#expect(m2.baseRev == 5)
 		let m2Wire = try JSONDecoder().decode(NoteMutationWire.self, from: Data(m2.payloadJSON.utf8))
 		#expect(m2Wire.baseRev == 5)
+	}
 
-		// 2. Retried duplicate of an originally ignored result with missing change resets cursor to reconcile
+	@Test func `an ignored edit whose note is missing from the page fetches everything again`() async throws {
+		let db = try LichenDatabase.inMemory()
+		try await db.applySyncPage(results: [], changes: [], nextSinceRev: 5, openDirtyNoteID: nil)
 		try await db.applySyncPage(
-			sentMutations: [m2],
-			results: [SyncMutationResultDTO(mutationID: m2.mutationID, status: "duplicate", originalStatus: "ignored", entity: "note", entityID: "01D1", slug: "dup", rev: 6, error: nil)],
+			results: [SyncMutationResultDTO(mutationID: "01M", status: "duplicate", originalStatus: "ignored", entity: "note", entityID: "01D1", slug: "dup", rev: 6, error: nil)],
 			changes: [],
 			nextSinceRev: 6,
 			openDirtyNoteID: nil
 		)
 		#expect(try await db.headRev() == 0)
+	}
 
-		// 2b. Re-creating a locally synced purged journal:YYYY-MM-DD tombstone forces baseRev == nil
+	@Test func `writing on a purged journal day starts it over with no base rev`() async throws {
+		let db = try LichenDatabase.inMemory()
 		let purgedJournal = Note(
 			id: "journal:2026-12-09",
 			slug: "2026-12-09",
@@ -245,8 +223,10 @@ struct DatabaseAndSyncEngineTests {
 		let jWire = try JSONDecoder().decode(NoteMutationWire.self, from: Data(jMut.payloadJSON.utf8))
 		#expect(jWire.baseRev == nil)
 		#expect(try db.fetchNote(id: "journal:2026-12-09")?.body == "fresh start")
+	}
 
-		// 2c. read_at encodes set, explicit null clear, and preserves updatedAt when read-only
+	@Test func `marking a cut unread sends an explicit null and keeps its last edit time`() async throws {
+		let db = try LichenDatabase.inMemory()
 		let cut = Note(id: "01CUT1", slug: "cut-one", space: .cut, title: "Essay", body: "words", rev: 2, updatedAt: "2026-11-01T00:00:00.000Z")
 		try await db.applyAuthoritativeNote(cut, force: true)
 		let afterRead = try db.saveLocalNote(cut, patch: NotePatch(id: "01CUT1", readAt: .some("2026-12-04T00:00:00.000Z")))
@@ -256,11 +236,13 @@ struct DatabaseAndSyncEngineTests {
 		#expect(!afterUnread.isRead)
 		let cutMut = try #require((try await db.claimPendingMutations()).first { $0.entityID == "01CUT1" })
 		#expect(cutMut.payloadJSON.contains(#""read_at":null"#))
+	}
+
+	@Test func `a rejected token keeps queued clips`() async throws {
 		#expect(SyncStatus.offline.indicatorText == nil)
 		#expect(SyncStatus.unsynced.indicatorText == "(unsynced)")
 
-		// 3. HTTP 401 never deletes queued clips from inbox
-		final class UnauthorizedTransport: HTTPTransport, @unchecked Sendable {
+		struct UnauthorizedTransport: HTTPTransport {
 			func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
 				let res = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
 				return (Data(#"{"error":"Unauthorized"}"#.utf8), res)
@@ -277,7 +259,7 @@ struct DatabaseAndSyncEngineTests {
 			transport: UnauthorizedTransport()
 		)
 		let engine = SyncEngine(
-			database: db,
+			database: try LichenDatabase.inMemory(),
 			inbox: inbox,
 			api: api,
 			extractArticle: { url in ExtractedArticle(url: url.absoluteString, title: "Keep", author: nil, publishedAt: nil, bodyMarkdown: "body") }
@@ -286,69 +268,35 @@ struct DatabaseAndSyncEngineTests {
 		#expect(outcome.status == .unauthorized)
 		#expect(outcome.status.indicatorText == "(unauthorized)")
 		#expect(try inbox.listPending().map(\.id) == ["01CLIP401"])
+	}
 
-		// 4. v2_distill migrates legacy v1 DB (drops events/rss tables, wipes revision cache, upgrades bare NotePatch outbox),
-		//    and v4_drop_font drops the per-note body face without touching the note
-		let dbPath = FileManager.default.temporaryDirectory
-			.appendingPathComponent("lichen-v2-mig-\(UUID().uuidString).sqlite").path
-		defer { try? FileManager.default.removeItem(atPath: dbPath) }
+	@Test func `a database from before the migrations were folded together still opens, reads and writes`() async throws {
+		let path = FileManager.default.temporaryDirectory.appendingPathComponent("lichen-v4-\(UUID().uuidString).sqlite").path
+		defer {
+			for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+		}
+		let note = Note(id: "01V4", slug: "kept", title: "Kept", body: "kestrel", rev: 3)
 		do {
-			let rawPool = try DatabasePool(path: dbPath)
-			try await rawPool.write { rawDB in
-				try rawDB.execute(sql: """
-					CREATE TABLE grdb_migrations (identifier TEXT NOT NULL PRIMARY KEY);
-					INSERT INTO grdb_migrations (identifier) VALUES ('v1_initial_schema');
-					CREATE TABLE sync_meta (id INTEGER PRIMARY KEY CHECK (id = 1), head_rev INTEGER NOT NULL DEFAULT 0);
-					INSERT INTO sync_meta (id, head_rev) VALUES (1, 10);
-					CREATE TABLE notes (
-						id TEXT PRIMARY KEY, slug TEXT NOT NULL, space TEXT NOT NULL, title TEXT NOT NULL,
-						font TEXT NOT NULL DEFAULT 'kozo' CHECK (font IN ('kozo', 'bolex')), body TEXT NOT NULL DEFAULT '',
-						source_url TEXT, author TEXT, published_at TEXT, conflict_rev_id TEXT,
-						rev INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-						deleted_at TEXT, purged_at TEXT
-					);
-					INSERT INTO notes (id, slug, space, title, font, body, rev, created_at, updated_at)
-					VALUES ('n9', 'serif', 'note', 'Serif', 'bolex', 'old face', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
-					CREATE VIRTUAL TABLE notes_fts USING fts5(note_id UNINDEXED, title, body, tokenize = 'unicode61');
-					CREATE TABLE events (id TEXT PRIMARY KEY, title TEXT NOT NULL);
-					CREATE TABLE rss_feeds_cache (url TEXT PRIMARY KEY);
-					CREATE TABLE rss_items_cache (id TEXT PRIMARY KEY);
-					CREATE TABLE note_revisions_cache (
-						id TEXT PRIMARY KEY, note_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
-						source TEXT NOT NULL, base_rev INTEGER, rev INTEGER NOT NULL, created_at TEXT NOT NULL
-					);
-					INSERT INTO note_revisions_cache VALUES ('r1', 'n1', 'T', 'B', 'app', 1, 2, '2026-01-01T00:00:00Z');
-					CREATE TABLE pending_mutations (
-						mutation_id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
-						op TEXT NOT NULL, payload_json TEXT NOT NULL, base_rev INTEGER,
-						in_flight INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
-					);
-					INSERT INTO pending_mutations VALUES ('m-cal', 'event', 'e1', 'event.upsert', '{}', NULL, 0, '2026-01-01T00:00:00Z');
-					INSERT INTO pending_mutations VALUES ('m-note', 'note', 'n1', 'note.upsert', '{"id":"n1","body":"legacy"}', 4, 0, '2026-01-01T00:00:00Z');
-					INSERT INTO pending_mutations VALUES ('m-del', 'note', 'n2', 'note.delete', '{"id":"n2"}', 5, 0, '2026-01-01T00:00:00Z');
+			let pool = try DatabasePool(path: path)
+			try await LichenDatabase(writer: pool).applyAuthoritativeNote(note)
+			// What four migrations left behind that the one no longer creates.
+			try await pool.write { db in
+				try db.execute(sql: """
+					INSERT INTO grdb_migrations VALUES ('v2_distill'), ('v3_read_at'), ('v4_drop_font');
+					ALTER TABLE notes ADD COLUMN conflict_rev_id TEXT;
+					ALTER TABLE note_revisions_cache ADD COLUMN base_rev INTEGER;
 				""")
 			}
 		}
-		let migratedPool = try DatabasePool(path: dbPath)
-		let migrated = try LichenDatabase(writer: migratedPool)
-		#expect(try migrated.fetchCachedRevisions(for: "n1").isEmpty)
-		#expect(try await migratedPool.read { try $0.columns(in: "notes").map(\.name) }.contains("font") == false)
-		#expect(try migrated.fetchNote(id: "n9")?.body == "old face")
-		let claimed = try await migrated.claimPendingMutations()
-		#expect(claimed.count == 2)
-		let upsertedWire = try JSONDecoder().decode(
-			NoteMutationWire.self,
-			from: Data(try #require(claimed.first { $0.mutationID == "m-note" }).payloadJSON.utf8)
-		)
-		#expect(upsertedWire.op == "note.upsert")
-		#expect(upsertedWire.baseRev == 4)
-		#expect(upsertedWire.body == "legacy")
-		let deletedWire = try JSONDecoder().decode(
-			NoteMutationWire.self,
-			from: Data(try #require(claimed.first { $0.mutationID == "m-del" }).payloadJSON.utf8)
-		)
-		#expect(deletedWire.op == "note.delete")
-		#expect(deletedWire.baseRev == 5)
+
+		let db = try LichenDatabase(writer: DatabasePool(path: path))
+		#expect(try db.fetchNote(id: note.id) == note)
+		try db.saveLocalNote(note, patch: NotePatch(id: note.id, body: "heron"))
+		#expect(try db.searchNotesFTS(query: "heron").map(\.noteID) == [note.id])
+		#expect(try await db.claimPendingMutations().first?.baseRev == 3)
+		let revision = NoteRevision(id: "R1", noteID: note.id, title: "Kept", body: "kestrel", source: .app, rev: 3, createdAt: note.createdAt)
+		try db.cacheRevisions([revision], for: note.id)
+		#expect(try db.fetchCachedRevisions(for: note.id) == [revision])
 	}
 
 	@Test func `SyncEngine preserves mutation_id across offline retry and protects open dirty buffer`() async throws {
@@ -519,7 +467,7 @@ struct DatabaseAndSyncEngineTests {
 	}
 
 	@Test func `sync resumes each page from next_since_rev until has_more is false`() async throws {
-		final class PagingTransport: HTTPTransport, @unchecked Sendable {
+		final class PagingTransport: HTTPTransport {
 			let sinceRevs = Mutex<[Int]>([])
 
 			func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -592,7 +540,7 @@ struct DatabaseAndSyncEngineTests {
 		)
 		note.rev = 4
 		try await db.applySyncPage(
-			sentMutations: [edit], results: [result], changes: [SyncChangeDTO(data: note)], nextSinceRev: 4, openDirtyNoteID: nil
+			results: [result], changes: [SyncChangeDTO(data: note)], nextSinceRev: 4, openDirtyNoteID: nil
 		)
 		let delete = try #require(try await db.claimPendingMutations().first)
 		#expect(delete.op == "note.delete")
@@ -604,7 +552,7 @@ struct DatabaseAndSyncEngineTests {
 		let db = try LichenDatabase.inMemory()
 		let phone = Note(id: "journal:2026-12-16", slug: "2026-12-16", space: .journal, body: "from the phone", rev: 4)
 		try await db.applySyncPage(
-			sentMutations: [], results: [], changes: [SyncChangeDTO(data: phone)], nextSinceRev: 4, openDirtyNoteID: phone.id
+			results: [], changes: [SyncChangeDTO(data: phone)], nextSinceRev: 4, openDirtyNoteID: phone.id
 		)
 
 		let mac = Note(id: phone.id, slug: phone.slug, space: .journal, body: "from the mac")

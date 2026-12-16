@@ -36,7 +36,9 @@ struct EditorFocusPulse: Equatable, Sendable {
 
 extension EnvironmentValues {
 	/// Text fields call this when they take focus (see `AppModel.focusRequestHandled`).
-	@Entry var focusRequestHandled: () -> Void = {}
+	var focusRequestHandled: () -> Void {
+		{ [model = self[AppModel.self]] in model?.focusRequestHandled() }
+	}
 }
 
 struct ScrollPulse: Equatable, Sendable {
@@ -80,30 +82,26 @@ final class AppModel {
 	private static let appearanceDefaultsKey = "lichen.appearance"
 	private static let hasCredentialsHintKey = "lichen.hasStoredCredentials"
 
-	// Core dependencies
 	let database: LichenDatabase
 	let keychain: KeychainStore
 	let syncEngine: SyncEngine
 	let noteSessions: NoteSessionLog?
 	private let extractArticle: ArticleExtractor
 
-	// Lightweight cached list summaries (never pulls full Cut/note bodies on reload)
 	private(set) var allLiveNotes: [NoteSummary] = []
 	private(set) var notesList: [NoteSummary] = []
 	private(set) var journalList: [NoteSummary] = []
 	private(set) var cutsList: [NoteSummary] = []
 	private(set) var trashList: [NoteSummary] = []
 
-	// Precomputed relative time labels keyed by note ID so list rows never re-parse ISO8601 per render.
+	/// By note ID, so rows don't parse dates on every render.
 	private(set) var noteRelativeTimeLabels: [String: String] = [:]
 
-	// Navigation & per-space state
 	private(set) var navStack: [Route] = [.list(.note)]
 	private(set) var navIndex: Int = 0
 	private(set) var cursorIDs: [SpaceTab: String] = [:]
 	private(set) var recentNoteIDs: [String] = []
 
-	// Active document & editor state (dirty-buffer protected)
 	private(set) var activeNote: Note?
 	private(set) var cutEditing: Bool = false
 	var editorTitle: String = ""
@@ -113,7 +111,6 @@ final class AppModel {
 	private var lazyJournalStub: Note?
 	private var recentlyDeletedIDs: [String] = []
 
-	// Overlays & status
 	var paletteOpen: Bool = false
 	var paletteQuery: String = "" {
 		didSet { if paletteQuery != oldValue { paletteCursorIndex = 0 } }
@@ -127,10 +124,6 @@ final class AppModel {
 	private(set) var pendingClips: [PendingClipRow] = []
 	var paletteErrorMessage: String?
 
-	var isClippingURL: Bool {
-		pendingClips.contains { $0.failedMessage == nil }
-	}
-
 	var historyOpen: Bool = false
 	private(set) var historyRevisions: [NoteRevision] = []
 	var selectedRevisionIndex: Int = 0
@@ -141,7 +134,6 @@ final class AppModel {
 	private(set) var isConnected: Bool = false
 	var appearance: AppAppearance
 
-	// Imperative editor pulses
 	private(set) var focusPulse: EditorFocusPulse?
 	private(set) var scrollPulse: ScrollPulse?
 	private(set) var editorReloadNonce: Int = 0
@@ -149,11 +141,9 @@ final class AppModel {
 	private var api: LichenAPI?
 	private var credentialsDeferred: Bool = false
 	private var isLoadingCredentials: Bool = false
-	private var credentialsEpoch: Int = 0
 	private var pollTask: Task<Void, Never>?
 	private var saveDebounceTask: Task<Void, Never>?
 	private var titleDebounceTask: Task<Void, Never>?
-	private var pendingClipMutation: (url: String, id: String)?
 
 	var currentRoute: Route {
 		navStack.indices.contains(navIndex) ? navStack[navIndex] : .list(.note)
@@ -185,7 +175,6 @@ final class AppModel {
 		preloaded: PreloadedStore? = nil,
 		keychain: KeychainStore = .shared,
 		api: LichenAPI? = nil,
-		deferCredentialsLoad: Bool = false,
 		extractArticle: @escaping ArticleExtractor = { url in try await WebArticleExtractor.extract(from: url) },
 		noteSessions: NoteSessionLog? = nil
 	) {
@@ -213,11 +202,9 @@ final class AppModel {
 			self.api = api
 			self.isConnected = true
 			Task { await syncEngine.configure(api: api) }
-		} else if deferCredentialsLoad {
+		} else {
 			self.isConnected = UserDefaults.standard.bool(forKey: Self.hasCredentialsHintKey)
 			self.credentialsDeferred = true
-		} else {
-			loadStoredCredentials()
 		}
 	}
 
@@ -252,25 +239,27 @@ final class AppModel {
 	private func loadDeferredCredentialsAndSync() {
 		guard !isLoadingCredentials else { return }
 		isLoadingCredentials = true
-		let epoch = credentialsEpoch
-		let store = keychain
 		Task {
-			let outcome = await Self.readCredentialsOffMain(from: store)
-			self.isLoadingCredentials = false
-			if self.credentialsEpoch == epoch {
-				switch outcome {
-				case .success:
-					self.credentialsDeferred = false
-				case .failure:
-					// Keep deferred flag set so a later foreground activation can retry transient Keychain errors.
-					self.credentialsDeferred = true
+			do {
+				let stored = try await Self.readCredentialsOffMain(from: keychain)
+				if credentialsDeferred { // a connection saved meanwhile wins
+					credentialsDeferred = false
+					isConnected = stored != nil
+					UserDefaults.standard.set(isConnected, forKey: Self.hasCredentialsHintKey)
+					if let stored {
+						let client = LichenAPI(credentials: stored)
+						api = client
+						paletteServerURLValue = stored.baseURL.absoluteString
+						await syncEngine.configure(api: client)
+					}
 				}
-				let client = self.applyLoadedCredentials(outcome)
-				if let client {
-					await self.syncEngine.configure(api: client)
-				}
+			} catch {
+				// Still deferred, so the next activation tries again.
+				Self.logger.error("Keychain read failed: \(error.localizedDescription, privacy: .public)")
+				if credentialsDeferred { isConnected = false }
 			}
-			await self.syncNow()
+			isLoadingCredentials = false
+			await syncNow()
 		}
 	}
 
@@ -331,49 +320,8 @@ final class AppModel {
 	}
 
 	@concurrent
-	private static func readCredentialsOffMain(from keychain: KeychainStore) async -> Result<LichenCredentials?, Error> {
-		do {
-			return .success(try keychain.loadCredentials())
-		} catch {
-			return .failure(error)
-		}
-	}
-
-	@discardableResult
-	private func applyLoadedCredentials(_ result: Result<LichenCredentials?, Error>) -> LichenAPI? {
-		switch result {
-		case .success(let creds):
-			if let creds {
-				let client = LichenAPI(credentials: creds)
-				self.api = client
-				self.isConnected = true
-				self.paletteServerURLValue = creds.baseURL.absoluteString
-				UserDefaults.standard.set(true, forKey: Self.hasCredentialsHintKey)
-				return client
-			} else {
-				self.api = nil
-				self.isConnected = false
-				UserDefaults.standard.set(false, forKey: Self.hasCredentialsHintKey)
-				return nil
-			}
-		case .failure(let error):
-			Self.logger.error("Keychain read failed: \(error.localizedDescription, privacy: .public)")
-			self.api = nil
-			self.isConnected = false
-			return nil
-		}
-	}
-
-	private func loadStoredCredentials() {
-		let client: LichenAPI?
-		do {
-			client = applyLoadedCredentials(.success(try keychain.loadCredentials()))
-		} catch {
-			client = applyLoadedCredentials(.failure(error))
-		}
-		if let client {
-			Task { await syncEngine.configure(api: client) }
-		}
+	private static func readCredentialsOffMain(from keychain: KeychainStore) async throws -> LichenCredentials? {
+		try keychain.loadCredentials()
 	}
 
 	/// An empty `token` keeps the saved one, but only for the same server.
@@ -389,7 +337,6 @@ final class AppModel {
 		do {
 			let creds = LichenCredentials(baseURL: url, token: tokenToSave)
 			try keychain.saveCredentials(creds)
-			credentialsEpoch += 1
 			credentialsDeferred = false
 			UserDefaults.standard.set(true, forKey: Self.hasCredentialsHintKey)
 			let client = LichenAPI(credentials: creds)
@@ -459,7 +406,7 @@ final class AppModel {
 		guard case .note(let id, _) = currentRoute else { return }
 		do {
 			guard let refreshed = try database.fetchNote(id: id) else {
-				// Note was permanently purged remotely while open (ignore if it's an unsaved lazy journal stub).
+				// Purged on another device, unless it's a journal day with nothing written yet.
 				if lazyJournalStub?.id != id {
 					activeNote = nil
 					isBufferDirty = false
@@ -626,7 +573,6 @@ final class AppModel {
 		paletteSubmode = .promptClipURL
 		palettePromptValue = clipboardHTTPURL() ?? ""
 		paletteErrorMessage = nil
-		pendingClipMutation = nil
 		paletteOpen = true
 	}
 
@@ -806,7 +752,7 @@ final class AppModel {
 				}
 				navigate(to: .note(existing.id, fromTrash: false))
 			} else {
-				// Lazily initialized in memory; first keystroke persists to GRDB (no empty stubs).
+				// In memory until the first keystroke, so opening today never saves an empty day.
 				lazyJournalStub = Note(id: id, slug: today, space: .journal, title: today, body: "")
 				navigate(to: .note(id, fromTrash: false))
 			}
@@ -940,42 +886,6 @@ final class AppModel {
 		return restored
 	}
 
-	func permanentDeleteNote(id: String) {
-		Task {
-			do {
-				// Let any in-flight create/delete for this note finish first so a 404 can never race an in-flight create.
-				if try database.hasInFlightMutations(for: id) {
-					await syncNow()
-					if try database.hasInFlightMutations(for: id) {
-						Self.logger.warning("Deferring permanent delete of \(id, privacy: .public) while mutation is still in flight")
-						return
-					}
-				}
-				let localNote = try database.fetchNote(id: id)
-				let hasPending = try database.hasPendingMutations(for: id)
-				let existsRemotely = (localNote?.rev ?? 0) > 0 || hasPending
-				if existsRemotely {
-					guard let api else {
-						Self.logger.warning("Cannot permanently delete synced note \(id, privacy: .public) while signed out")
-						return
-					}
-					do {
-						try await api.permanentDeleteNote(id: id)
-					} catch LichenAPIError.httpError(status: 404, _) {
-						// Already absent or purged on server; safe to purge local copy.
-					}
-				}
-				try database.purgeLocalNote(id: id)
-				reloadLocalData()
-				if activeNote?.id == id {
-					navigate(to: .list(.trash))
-				}
-			} catch {
-				Self.logger.error("Permanent delete failed: \(error.localizedDescription, privacy: .public)")
-			}
-		}
-	}
-
 	// MARK: - History & Snapshot Restore
 
 	func openHistory() {
@@ -1017,8 +927,7 @@ final class AppModel {
 		}
 	}
 
-	/// Restore a historical snapshot through the normal offline-capable `/sync` outbox,
-	/// requesting `snapshot_before = true` so the current body is preserved in history first.
+	/// Works offline, and `snapshotBefore` keeps the current text in history.
 	func restoreRevision(_ revision: NoteRevision) {
 		flushActiveBufferIfDirty()
 		guard var note = activeNote, !note.isDeleted, note.id == revision.noteID else { return }
@@ -1054,7 +963,6 @@ final class AppModel {
 		guard !trimmed.isEmpty else { return }
 		let normalized = Self.withWebScheme(trimmed)
 
-		// Ignore duplicate in-flight submit for the exact same URL (or an already in-flight retry).
 		if let retryMutationID {
 			guard pendingClips.contains(where: { $0.id == retryMutationID && $0.failedMessage != nil }) else {
 				return
@@ -1063,17 +971,7 @@ final class AppModel {
 			return
 		}
 
-		// Reuse one mutation_id per prompt URL or retry so retries never create `-2` copies.
-		let mutationID: String
-		if let retryMutationID {
-			mutationID = retryMutationID
-		} else if let pending = pendingClipMutation, pending.url == normalized {
-			mutationID = pending.id
-		} else {
-			mutationID = ULID.generate()
-			pendingClipMutation = (normalized, mutationID)
-		}
-
+		let mutationID = retryMutationID ?? ULID.generate() // a retry never makes a second cut
 		guard let api else {
 			guard let inbox = ClipInbox.sharedIfAvailable() else {
 				paletteErrorMessage = "connect server first"
@@ -1081,7 +979,6 @@ final class AppModel {
 			}
 			do {
 				_ = try inbox.enqueue(id: mutationID, url: normalized)
-				pendingClipMutation = nil
 				paletteErrorMessage = nil
 				closePalette()
 			} catch {
@@ -1112,7 +1009,6 @@ final class AppModel {
 			do {
 				let article = try await extractArticle(pageURL)
 				let note = try await api.saveCut(article, mutationID: mutationID)
-				if pendingClipMutation?.id == mutationID { pendingClipMutation = nil }
 				pendingClips.removeAll { $0.id == mutationID }
 				guard let note else { return }
 				try await database.applyAuthoritativeNote(note)
@@ -1176,7 +1072,6 @@ final class AppModel {
 		paletteSubmode = .root
 		palettePromptValue = ""
 		paletteErrorMessage = nil
-		pendingClipMutation = nil
 		paletteCursorIndex = 0
 		paletteOpen = true
 		recomputePaletteRows(isMac: Self.isMacPlatform)
@@ -1188,7 +1083,6 @@ final class AppModel {
 		paletteQuery = ""
 		palettePromptValue = ""
 		paletteErrorMessage = nil
-		pendingClipMutation = nil
 	}
 
 	func currentPaletteActions() -> [PaletteAction] {
@@ -1279,7 +1173,6 @@ final class AppModel {
 			paletteSubmode = .promptClipURL
 			palettePromptValue = clipboardHTTPURL() ?? ""
 			paletteErrorMessage = nil
-			pendingClipMutation = nil
 		case .openTrash:
 			closePalette()
 			navigate(to: .list(.trash))
@@ -1305,9 +1198,8 @@ final class AppModel {
 		focusPulse = EditorFocusPulse(target: target)
 	}
 
-	/// A field took focus, so the pending request has done its job (or a click overtook it). Clearing
-	/// it keeps a view that remounts later from replaying it.
-	/// Deferred, since focus can change during a view update; a newer request is left alone.
+	/// Clears the request so a view that remounts later doesn't replay it. Deferred, since focus can change
+	/// during a view update; a newer request is left alone.
 	func focusRequestHandled() {
 		guard let pending = focusPulse?.id else { return }
 		Task { @MainActor in

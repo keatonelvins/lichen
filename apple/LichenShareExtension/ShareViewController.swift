@@ -12,10 +12,8 @@ import AppKit
 typealias PlatformExtensionViewController = NSViewController
 #endif
 
-/// Share Extension web clipper.
-/// By design links ONLY `LichenShared` (never GRDB) so it cannot trigger iOS `0xDEAD10cc`
-/// SQLite lock crashes. Posts directly to Worker `POST /cut` using credentials from Keychain,
-/// or queues into the App Group `inbox/` directory when offline for the main app to flush.
+/// Never links `LichenCore`: iOS kills an extension that holds the database open (`0xDEAD10cc`).
+/// Clips go to the server, or into the App Group `inbox/` for the app to send later.
 @objc(ShareViewController)
 final class ShareViewController: PlatformExtensionViewController {
 	private static let logger = Logger(
@@ -238,52 +236,44 @@ private struct ShareClipView: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
 			Text(verbatim: "lichen")
-				.font(.custom("Kozo-Regular", fixedSize: 15))
 				.foregroundStyle(mutedColor)
 
 			switch state.phase {
 			case .clipping:
 				Text(verbatim: state.hostLabel.isEmpty ? "clipping…" : "clipping \(state.hostLabel)…")
-					.font(.custom("Kozo-Regular", fixedSize: 15))
 					.foregroundStyle(inkColor)
 					.lineLimit(2)
 
 			case .clipped:
 				Text(verbatim: "clipped")
-					.font(.custom("Kozo-Regular", fixedSize: 15))
 					.foregroundStyle(inkColor)
 				if !state.hostLabel.isEmpty {
 					Text(verbatim: state.hostLabel)
-						.font(.custom("Kozo-Regular", fixedSize: 15))
 						.foregroundStyle(mutedColor)
 						.lineLimit(1)
 				}
 
 			case .queuedOffline:
 				Text(verbatim: "queued offline")
-					.font(.custom("Kozo-Regular", fixedSize: 15))
 					.foregroundStyle(inkColor)
 				Text(verbatim: "will clip on next sync")
-					.font(.custom("Kozo-Regular", fixedSize: 15))
 					.foregroundStyle(mutedColor)
 
 			case .failed(let message):
 				Text(verbatim: "couldn't clip")
-					.font(.custom("Kozo-Regular", fixedSize: 15))
 					.foregroundStyle(inkColor)
 				Text(verbatim: message)
-					.font(.custom("Kozo-Regular", fixedSize: 15))
 					.foregroundStyle(mutedColor)
 					.lineLimit(3)
 				Button(action: onDone) {
 					Text(verbatim: "done")
-						.font(.custom("Kozo-Regular", fixedSize: 15))
 						.foregroundStyle(inkColor)
 						.padding(.top, 6)
 				}
 				.buttonStyle(.plain)
 			}
 		}
+		.font(.custom("Kozo-Regular", fixedSize: 15))
 		.padding(24)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 		.background(groundColor)

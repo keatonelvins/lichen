@@ -4,13 +4,10 @@ import LichenShared
 import Observation
 import SwiftUI
 
-/// Observable window breakpoint state updated directly from `NSWindowDelegate.windowDidResize`
-/// so `MacRootView` renders at the exact target breakpoint on frame 1 without an `onGeometryChange` pass.
+/// Set by the window itself, so the first frame is already right; `onGeometryChange` would lag one pass.
 @Observable
 final class MacWindowMetrics {
 	private(set) var isCompact: Bool
-	/// Always on for the Mac window: the track itself gives way as the window narrows (see `SpineRow`).
-	let showBalancingRightTrack = true
 
 	init(width: CGFloat = 1060) {
 		self.isCompact = width < LichenMetrics.compactStackThreshold
@@ -22,8 +19,6 @@ final class MacWindowMetrics {
 	}
 }
 
-/// Chrome-less macOS workspace hanging on one symmetric 3-track spine (`13ch | 70ch | 13ch`).
-/// Zero sidebar, zero tab bar, hard-cut opaque overlays, native keyboard navigation.
 struct MacRootView: View {
 	@Bindable var model: AppModel
 	let metrics: MacWindowMetrics
@@ -34,26 +29,13 @@ struct MacRootView: View {
 	}
 
 	var body: some View {
-		let isCompact = metrics.isCompact
-		let showBalancingRightTrack = metrics.showBalancingRightTrack
-
 		ZStack(alignment: .topTrailing) {
 			switch model.currentRoute {
 			case .list(let space):
-				MacSpaceScrollContainer(
-					model: model,
-					space: space,
-					isCompact: isCompact,
-					showBalancingRightTrack: showBalancingRightTrack
-				)
+				MacSpaceScrollContainer(model: model, space: space)
 			case .note:
 				if let note = model.activeNote {
-					MacNoteScrollContainer(
-						model: model,
-						note: note,
-						isCompact: isCompact,
-						showBalancingRightTrack: showBalancingRightTrack
-					)
+					MacNoteScrollContainer(model: model, note: note)
 				} else {
 					Color(.ground)
 				}
@@ -67,8 +49,6 @@ struct MacRootView: View {
 					revisions: model.historyRevisions,
 					selectedIndex: model.selectedRevisionIndex,
 					isMac: true,
-					isCompact: isCompact,
-					showBalancingRightTrack: showBalancingRightTrack,
 					onSelectIndex: { model.selectedRevisionIndex = $0 },
 					onRestore: { model.restoreRevision($0) },
 					onClose: { model.historyOpen = false }
@@ -77,28 +57,17 @@ struct MacRootView: View {
 			}
 
 			if model.paletteOpen {
-				PaletteView(
-					model: model,
-					isMac: true,
-					isCompact: isCompact,
-					showBalancingRightTrack: showBalancingRightTrack
-				)
-				.zIndex(30)
+				PaletteView(model: model, isMac: true)
+					.zIndex(30)
 			}
 
 			if model.keysSheetOpen {
-				KeysSheetView(
-					route: model.currentRoute,
-					activeNote: model.activeNote,
-					cutEditing: model.cutEditing,
-					isCompact: isCompact,
-					showBalancingRightTrack: showBalancingRightTrack,
-					onClose: { model.keysSheetOpen = false }
-				)
-				.zIndex(40)
+				KeysSheetView(onClose: { model.keysSheetOpen = false })
+					.zIndex(40)
 			}
 		}
-		.environment(\.focusRequestHandled, model.focusRequestHandled)
+		.environment(\.isCompact, metrics.isCompact)
+		.environment(model)
 		.frame(minWidth: 480, minHeight: 420)
 		.background(Color(.ground))
 	}
@@ -112,8 +81,6 @@ private struct ScrollSnapshot: Equatable {
 private struct MacSpaceScrollContainer: View {
 	let model: AppModel
 	let space: SpaceTab
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 
 	private var activeListCursorID: String? {
 		model.resolvedCursorID(for: space)
@@ -122,12 +89,7 @@ private struct MacSpaceScrollContainer: View {
 	var body: some View {
 		ScrollViewReader { scrollProxy in
 			ScrollView {
-				MacSpaceIndexView(
-					model: model,
-					space: space,
-					isCompact: isCompact,
-					showBalancingRightTrack: showBalancingRightTrack
-				)
+				MacSpaceIndexView(model: model, space: space)
 				.padding(.top, LichenMetrics.topSilence)
 				.padding(.bottom, LichenMetrics.bottomSilence)
 				.padding(.horizontal, LichenMetrics.spineMargin)
@@ -150,8 +112,7 @@ private struct MacSpaceScrollContainer: View {
 	}
 }
 
-/// Non-observable scroll offset storage so `.onScrollGeometryChange` records `y` without
-/// invalidating `MacNoteScrollContainer` and re-evaluating the editor on every scroll frame.
+/// Not observable, so recording the offset on every scroll frame redraws nothing.
 private final class ScrollYTracker {
 	var y: CGFloat = 0
 }
@@ -159,8 +120,6 @@ private final class ScrollYTracker {
 private struct MacNoteScrollContainer: View {
 	@Bindable var model: AppModel
 	let note: Note
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 
 	@State private var scrollPosition = ScrollPosition(edge: .top)
 	@State private var scrollTracker = ScrollYTracker()
@@ -170,8 +129,6 @@ private struct MacNoteScrollContainer: View {
 			MacNoteDocumentView(
 				model: model,
 				note: note,
-				isCompact: isCompact,
-				showBalancingRightTrack: showBalancingRightTrack,
 				onBodyShift: { shift in
 					// The title moved between the left track and the top; keep the line being read where it was.
 					guard scrollTracker.y > 0 else { return }
@@ -221,8 +178,6 @@ private struct MacNoteScrollContainer: View {
 private struct MacSpaceIndexView: View {
 	let model: AppModel
 	let space: SpaceTab
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 
 	private var itemCount: Int {
 		switch space {
@@ -234,8 +189,7 @@ private struct MacSpaceIndexView: View {
 	}
 
 	var body: some View {
-		// Use plain VStack for typical lists (avoids LazyVStack virtualization startup cost);
-		// switch to LazyVStack automatically for large workspaces.
+		// `LazyVStack` is slower to start, so only long lists use it.
 		if itemCount > 100 {
 			LazyVStack(alignment: .leading, spacing: 0) {
 				spaceRows
@@ -264,8 +218,6 @@ private struct MacSpaceIndexView: View {
 							note: note,
 							timeLabel: model.noteRelativeTimeLabels[note.id] ?? "",
 							hasCursor: note.id == cursorID,
-							isCompact: isCompact,
-							showBalancingRightTrack: showBalancingRightTrack,
 							onOpen: { model.navigate(to: .note(note.id, fromTrash: false)) }
 						)
 						.id(note.id)
@@ -281,8 +233,6 @@ private struct MacSpaceIndexView: View {
 							entry: entry,
 							isToday: entry.slug == todayYMD,
 							hasCursor: entry.id == cursorID,
-							isCompact: isCompact,
-							showBalancingRightTrack: showBalancingRightTrack,
 							onOpen: { model.navigate(to: .note(entry.id, fromTrash: false)) }
 						)
 						.id(entry.id)
@@ -297,8 +247,6 @@ private struct MacSpaceIndexView: View {
 						MacPendingClipRow(
 							clip: clip,
 							hasCursor: "clip:\(clip.id)" == cursorID,
-							isCompact: isCompact,
-							showBalancingRightTrack: showBalancingRightTrack,
 							onRetry: { model.retryPendingClip(id: clip.id) },
 							onDismiss: { model.dismissPendingClip(id: clip.id) }
 						)
@@ -309,8 +257,6 @@ private struct MacSpaceIndexView: View {
 							note: cut,
 							timeLabel: model.noteRelativeTimeLabels[cut.id] ?? "",
 							hasCursor: cut.id == cursorID,
-							isCompact: isCompact,
-							showBalancingRightTrack: showBalancingRightTrack,
 							onOpen: { model.navigate(to: .note(cut.id, fromTrash: false)) }
 						)
 						.id(cut.id)
@@ -319,7 +265,7 @@ private struct MacSpaceIndexView: View {
 
 			case .trash:
 				if model.trashList.isEmpty {
-					SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
+					SpineRow {
 						Color.clear.frame(height: 1)
 					} body: {
 						Text(verbatim: "nothing in trash")
@@ -333,8 +279,6 @@ private struct MacSpaceIndexView: View {
 							note: note,
 							timeLabel: model.noteRelativeTimeLabels[note.id] ?? "",
 							hasCursor: note.id == cursorID,
-							isCompact: isCompact,
-							showBalancingRightTrack: showBalancingRightTrack,
 							onOpen: { model.navigate(to: .note(note.id, fromTrash: true)) }
 						)
 						.id(note.id)
@@ -345,7 +289,7 @@ private struct MacSpaceIndexView: View {
 
 	@ViewBuilder
 	private var indexHeaderRow: some View {
-		SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack, compactMeta: .before) {
+		SpineRow(compactMeta: .before) {
 			Text(verbatim: space.stripLabel)
 				.foregroundStyle(Color(.muted))
 		} body: {
@@ -364,11 +308,7 @@ private struct MacSpaceIndexView: View {
 	@ViewBuilder
 	private func emptyActionRows(for space: SpaceTab, cursorID: String?) -> some View {
 		ForEach(model.emptyActions(for: space)) { action in
-			SpineRow(
-				isCompact: isCompact,
-				showBalancingRightTrack: showBalancingRightTrack,
-				hasCursor: action.id == cursorID
-			) {
+			SpineRow(hasCursor: action.id == cursorID) {
 				Color.clear.frame(height: 1)
 			} body: {
 				Button {
@@ -391,17 +331,10 @@ private struct MacNoteRow: View {
 	let note: NoteSummary
 	let timeLabel: String
 	let hasCursor: Bool
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 	let onOpen: () -> Void
 
 	var body: some View {
-		SpineRow(
-			isCompact: isCompact,
-			showBalancingRightTrack: showBalancingRightTrack,
-			hasCursor: hasCursor,
-			compactMeta: .after
-		) {
+		SpineRow(hasCursor: hasCursor, compactMeta: .after) {
 			Text(verbatim: timeLabel)
 				.monospacedDigit()
 				.foregroundStyle(Color(.muted))
@@ -423,18 +356,11 @@ private struct MacJournalRow: View {
 	let entry: NoteSummary
 	let isToday: Bool
 	let hasCursor: Bool
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 	let onOpen: () -> Void
 
 	var body: some View {
 		let dayLabel = LichenDate.journalDayLabel(forYMD: entry.slug)
-		SpineRow(
-			isCompact: isCompact,
-			showBalancingRightTrack: showBalancingRightTrack,
-			hasCursor: hasCursor,
-			compactMeta: .after
-		) {
+		SpineRow(hasCursor: hasCursor, compactMeta: .after) {
 			Text(verbatim: isToday ? "· \(dayLabel)" : dayLabel)
 				.monospacedDigit()
 				.foregroundStyle(isToday ? Color(.ink) : Color(.muted))
@@ -455,18 +381,11 @@ private struct MacJournalRow: View {
 private struct MacPendingClipRow: View {
 	let clip: PendingClipRow
 	let hasCursor: Bool
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 	let onRetry: () -> Void
 	let onDismiss: () -> Void
 
 	var body: some View {
-		SpineRow(
-			isCompact: isCompact,
-			showBalancingRightTrack: showBalancingRightTrack,
-			hasCursor: hasCursor,
-			compactMeta: .after
-		) {
+		SpineRow(hasCursor: hasCursor, compactMeta: .after) {
 			Text(verbatim: clip.failedMessage == nil ? "clipping" : "failed")
 				.foregroundStyle(clip.failedMessage == nil ? Color(.muted) : Color(.ink))
 		} body: {
@@ -509,10 +428,10 @@ private struct MacPendingClipRow: View {
 private struct MacNoteDocumentView: View {
 	@Bindable var model: AppModel
 	let note: Note
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 	/// How far the body moved down the document when the window crossed the compact width.
 	var onBodyShift: (CGFloat) -> Void = { _ in }
+
+	@Environment(\.isCompact) private var isCompact
 
 	private nonisolated struct BodyAnchor: Equatable {
 		let isCompact: Bool
@@ -528,12 +447,7 @@ private struct MacNoteDocumentView: View {
 
 		VStack(alignment: .leading, spacing: 0) {
 			if note.isDeleted {
-				SpineRow(
-					isCompact: isCompact,
-					showBalancingRightTrack: showBalancingRightTrack,
-					hasCursor: true,
-					compactMeta: .after
-				) {
+				SpineRow(hasCursor: true, compactMeta: .after) {
 					Text(verbatim: "r")
 						.foregroundStyle(Color(.muted))
 				} body: {
@@ -551,13 +465,8 @@ private struct MacNoteDocumentView: View {
 				.padding(.bottom, LichenMetrics.kozoRowHeight)
 			}
 
-			// Notes & journal put short titles in the 13ch left track (top on compact);
-			// Cuts always stack their longer headline + inline byline above the centered 70ch column.
-			SpineRow(
-				isCompact: stacksHeader,
-				showBalancingRightTrack: showBalancingRightTrack,
-				metaAlignment: .top
-			) {
+			// A cut's headline is too long for the left track, so it always goes above the body.
+			SpineRow(metaAlignment: .top) {
 				InlineTitleField(
 					text: model.editorTitle,
 					style: stacksHeader ? .top : .leftTrack,
@@ -586,13 +495,14 @@ private struct MacNoteDocumentView: View {
 							MacNoteBodyEditor(model: model, note: note, isEditable: isEditable)
 						}
 					}
-					.onGeometryChange(for: BodyAnchor.self) { geometry in
+					.onGeometryChange(for: BodyAnchor.self) { [isCompact] geometry in
 						BodyAnchor(isCompact: isCompact, top: geometry.frame(in: .named(Self.documentSpace)).minY)
 					} action: { old, new in
 						if old.isCompact != new.isCompact { onBodyShift(new.top - old.top) }
 					}
 				}
 			}
+			.environment(\.isCompact, stacksHeader)
 		}
 		.coordinateSpace(.named(Self.documentSpace))
 	}
@@ -620,79 +530,33 @@ private struct MacNoteBodyEditor: View {
 }
 
 #if DEBUG
-@MainActor
-private func makeMacPreviewModel(route: Route? = nil, openPalette: Bool = false) -> AppModel {
-	let db = try! LichenDatabase.inMemory()
-	let model = AppModel(database: db, keychain: KeychainStore(service: "com.keatonelvins.lichen.preview"))
-	let n1 = Note(
-		id: "PREV_N1",
-		slug: "quiet-software",
-		space: .note,
-		title: "Quiet Software",
-		body: "Everything you write is pure, uniform plain text.\n\nNo cards, no borders, no badges, no spinners.",
-		rev: 1,
-		updatedAt: "2026-12-03T18:00:00.000Z"
-	)
-	let n2 = Note(
-		id: "PREV_N2",
-		slug: "reading-slowly",
-		space: .note,
-		title: "Notes on Reading Slowly",
-		body: "The screen should feel like an unhurried sheet of paper.\n\nWhen nothing is wrong, sync is completely invisible.",
-		rev: 2,
-		updatedAt: "2026-12-02T14:00:00.000Z"
-	)
-	let cut = Note(
-		id: "PREV_C1",
-		slug: "on-craft",
-		space: .cut,
-		title: "Tools That Get Out of the Way",
-		body: "Good software respects attention in HTML and CSS.\n\n- Keep one rhythm\n- Subtract chrome\n\n> Restraint is not the absence of capability, it is the absence of friction.\n\nKeep the surface calm so the words carry all the weight.",
-		sourceURL: "https://example.org/essays/tools-that-get-out-of-the-way",
-		author: "Jane Doe",
-		publishedAt: "2026-11-28T12:00:00.000Z",
-		rev: 3,
-		updatedAt: "2026-12-01T09:00:00.000Z"
-	)
-	for n in [n1, n2, cut] {
-		_ = try? db.saveLocalNote(
-			n,
-			patch: NotePatch(id: n.id, space: n.space, slug: n.slug, title: n.title, body: n.body, sourceURL: n.sourceURL, author: n.author, publishedAt: n.publishedAt)
-		)
-	}
-	model.reloadLocalData()
-	if let route { model.navigate(to: route) }
-	if openPalette { model.openPalette() }
-	return model
-}
-
 #Preview("Mac Notes List") {
-	MacRootView(model: makeMacPreviewModel())
+	MacRootView(model: makePreviewModel())
 		.frame(width: 1100, height: 640)
 }
 
 #Preview("Mac Half Screen") {
-	MacRootView(model: makeMacPreviewModel(), metrics: MacWindowMetrics(width: 756))
+	MacRootView(model: makePreviewModel(), metrics: MacWindowMetrics(width: 756))
 		.frame(width: 756, height: 640)
 }
 
 #Preview("Mac Half Screen Note") {
-	MacRootView(model: makeMacPreviewModel(route: .note("PREV_C1", fromTrash: false)), metrics: MacWindowMetrics(width: 756))
+	MacRootView(model: makePreviewModel(route: .note("PREV_C1", fromTrash: false)), metrics: MacWindowMetrics(width: 756))
 		.frame(width: 756, height: 640)
 }
 
 #Preview("Mac Note") {
-	MacRootView(model: makeMacPreviewModel(route: .note("PREV_N1", fromTrash: false)))
+	MacRootView(model: makePreviewModel(route: .note("PREV_N1", fromTrash: false)))
 		.frame(width: 1100, height: 640)
 }
 
 #Preview("Mac Cut") {
-	MacRootView(model: makeMacPreviewModel(route: .note("PREV_C1", fromTrash: false)))
+	MacRootView(model: makePreviewModel(route: .note("PREV_C1", fromTrash: false)))
 		.frame(width: 1100, height: 640)
 }
 
 #Preview("Mac Command Palette") {
-	MacRootView(model: makeMacPreviewModel(openPalette: true))
+	MacRootView(model: makePreviewModel(openPalette: true))
 		.frame(width: 1100, height: 640)
 }
 #endif

@@ -133,7 +133,6 @@ public struct NoteSummary: Codable, Sendable, Equatable, Hashable, Identifiable,
 		!previewSnippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 	}
 
-	/// First non-empty non-heading/non-quote body line for journal index rows.
 	public var journalPreviewLine: String {
 		for rawLine in previewSnippet.split(separator: "\n", omittingEmptySubsequences: false) {
 			let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -206,9 +205,7 @@ public enum SyncStatus: Sendable, Equatable {
 	case unsynced
 	case unauthorized
 
-	/// Quiet top-right indicator text; offline is normal in local-first apps and never shown.
-	/// `(unsynced)` appears only after local changes have waited several minutes without flushing;
-	/// `(unauthorized)` always surfaces so a revoked/wrong Bearer token is never silent.
+	/// Being offline is normal, so it shows nothing. `(unsynced)` means edits have waited for minutes.
 	public var indicatorText: String? {
 		switch self {
 		case .nominal, .offline: nil

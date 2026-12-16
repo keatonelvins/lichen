@@ -32,10 +32,6 @@ public enum SearchRank: Int, Comparable, Sendable {
 	}
 
 	/// Ranks `text` as a title. Never returns `.body`; letters scattered across words don't match.
-	public static func title(query: String, text: String) -> SearchRank? {
-		title(query: Query(query), text: text)
-	}
-
 	public static func title(query: Query, text: String) -> SearchRank? {
 		let q = query.text
 		let t = text.lowercased()

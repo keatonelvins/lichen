@@ -44,10 +44,10 @@ public enum NoteLinks {
 		return links.sorted { $0.range.location < $1.range.location }
 	}
 
-	nonisolated(unsafe) private static let detector = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+	private static let detector = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
 	/// `name.tld` with an optional path, not inside an email address or a longer dotted word.
-	nonisolated(unsafe) private static let bareDomain = try! NSRegularExpression(
+	private static let bareDomain = try! NSRegularExpression(
 		pattern: #"(?<![\w@./-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?:/[^\s<>"'`]*|(?![\w-]))"#,
 		options: .caseInsensitive
 	)
@@ -84,9 +84,8 @@ public enum NoteLinks {
 		return range
 	}
 
-	/// Shortens only links written out in full: the scheme, `www.`, and anything past the first two
-	/// path parts are hidden, so `https://www.github.com/eikopf/femto?tab=readme` shows as
-	/// `github.com/eikopf/femto`. Bare domains are short already.
+	/// Hides the scheme, `www.` and anything past two path parts: `https://www.github.com/eikopf/femto?tab=readme`
+	/// shows as `github.com/eikopf/femto`. Bare domains are short already.
 	private static func shortRange(of written: String, at location: Int, url: URL) -> NSRange? {
 		guard isSpelledOut(written), var host = url.host?.lowercased() else { return nil }
 		if host.hasPrefix("www.") {

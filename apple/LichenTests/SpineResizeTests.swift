@@ -208,11 +208,12 @@ struct SpineResizeTests {
 
 	private func row(windowWidth: CGFloat) -> some View {
 		let metrics = MacWindowMetrics(width: windowWidth)
-		return SpineRow(isCompact: metrics.isCompact, showBalancingRightTrack: metrics.showBalancingRightTrack) {
+		return SpineRow {
 			Text(verbatim: "title")
 		} body: {
 			BodyProbe()
 		}
+		.environment(\.isCompact, metrics.isCompact)
 		.padding(.horizontal, LichenMetrics.spineMargin)
 		.frame(width: windowWidth, height: 100)
 	}

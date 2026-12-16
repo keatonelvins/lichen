@@ -1,6 +1,5 @@
 import Foundation
 
-/// Minimal, GRDB-free web clipper client shared by the main app and Share Extension.
 public struct ClipClient: Sendable {
 	private let transport: any HTTPTransport
 
@@ -8,7 +7,6 @@ public struct ClipClient: Sendable {
 		self.transport = transport
 	}
 
-	/// Posts an article that was already extracted on this device. The Worker only stores it.
 	public func postCut(
 		_ article: ExtractedArticle,
 		title: String? = nil,
@@ -22,16 +20,8 @@ public struct ClipClient: Sendable {
 		_ = try await http.sendRaw(path: "/cut", method: "POST", body: data)
 	}
 
-	/// Extract on this device and `POST /cut`.
-	///
-	/// When the App Group inbox is available the URL is written there **first**, so a share sheet
-	/// that is dismissed or killed mid-extraction loses nothing; the entry is removed once the Cut
-	/// is saved. The queued entry and the POST share one `mutationID`, so a timed-out but
-	/// server-applied POST never duplicates a Cut when the main app retries it.
-	///
-	/// Returns `true` when the Cut was saved immediately, `false` when it is waiting in the inbox.
-	/// Permanent payload/extraction failures remove the entry and propagate; auth/network failures
-	/// preserve the queued entry so nothing is lost if the token needs re-entry.
+	/// Queues the URL first, so a share sheet killed mid-extraction loses nothing. The POST reuses the queued
+	/// clip's id, so a retry never saves it twice. Returns `false` while the clip still waits in the inbox.
 	public func clipOrQueue(
 		url: String,
 		title: String? = nil,

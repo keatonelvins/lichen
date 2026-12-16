@@ -38,7 +38,7 @@ struct ContractTests {
 	}
 
 	/// Records request bodies by path and answers with canned responses.
-	final class RecordingTransport: HTTPTransport, @unchecked Sendable {
+	final class RecordingTransport: HTTPTransport {
 		let bodies = Mutex<[String: Data]>([:])
 		let responses: [String: Data]
 
@@ -108,20 +108,5 @@ struct ContractTests {
 		let sent = try #require(transport.bodies.withLock { $0["/cut"] })
 		#expect(try Self.keyPaths(of: sent) == Self.keyPaths(of: Self.fixture("cut-request.json")))
 		#expect(note.space == .cut && note.sourceURL != nil && note.author != nil && note.publishedAt != nil)
-	}
-
-	/// The apps ship before the Worker that drops `font`, so for a while they sync with one that still sends it.
-	@Test func `a sync response from a Worker that still sends font decodes`() async throws {
-		var response = try JSONSerialization.jsonObject(with: Self.fixture("sync-response.json")) as! [String: Any]
-		response["changes"] = (response["changes"] as! [[String: Any]]).map { change in
-			var change = change
-			var data = change["data"] as! [String: Any]
-			data["font"] = "bolex"
-			change["data"] = data
-			return change
-		}
-		let transport = RecordingTransport(responses: ["/sync": try JSONSerialization.data(withJSONObject: response)])
-		let decoded = try await Self.api(transport).sync(sinceRev: 0, mutations: [])
-		#expect(decoded.changes.count == (response["changes"] as! [Any]).count)
 	}
 }

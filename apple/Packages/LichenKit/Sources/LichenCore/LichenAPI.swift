@@ -103,7 +103,6 @@ public struct LichenAPI: Sendable {
 		_ = try await http.sendRaw(path: "/sessions", method: "PUT", body: body)
 	}
 
-	/// Saves an article that was already extracted on this device as a Cut.
 	/// Returns `nil` when the server had already applied this `mutationID` and the Cut has since been purged.
 	public func saveCut(
 		_ article: ExtractedArticle,
@@ -114,11 +113,5 @@ public struct LichenAPI: Sendable {
 		let data = try JSONEncoder().encode(CutRequestBody(article: article, title: title, mutationID: mutationID))
 		let res: Envelope = try await http.send(path: "/cut", method: "POST", body: data)
 		return res.note
-	}
-
-	public func permanentDeleteNote(id: String) async throws {
-		struct Envelope: Decodable { let deleted: Bool }
-		let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-		let _: Envelope = try await http.send(path: "/notes/\(encoded)?permanent=1", method: "DELETE")
 	}
 }

@@ -5,14 +5,9 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Unified palette (`⌘K` on Mac; Spotlight-like swipe-down sheet on iOS).
-/// Uses a muted `>` in the left track, search-or-create autocomplete, strict three-colour selection,
-/// and zero underline on non-link buttons.
 struct PaletteView: View {
 	@Bindable var model: AppModel
 	let isMac: Bool
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 
 	@State private var queryFocusTrigger = 0
 	@State private var promptFocusTrigger = 0
@@ -75,12 +70,7 @@ struct PaletteView: View {
 
 	private var macRootContent: some View {
 		VStack(alignment: .leading, spacing: 0) {
-			SpineRow(
-				isCompact: isCompact,
-				showBalancingRightTrack: showBalancingRightTrack,
-				compactMeta: .before,
-				metaAlignment: .top
-			) {
+			SpineRow(compactMeta: .before, metaAlignment: .top) {
 				Text(verbatim: ">")
 					.foregroundStyle(Color(.muted))
 					.padding(.top, 2)
@@ -114,12 +104,7 @@ struct PaletteView: View {
 				: nil
 			LazyVStack(alignment: .leading, spacing: 0) {
 				ForEach(model.paletteRows) { row in
-					SpineRow(
-						isCompact: isCompact,
-						showBalancingRightTrack: showBalancingRightTrack,
-						hasCursor: row.id == activeRowID,
-						compactMeta: .after
-					) {
+					SpineRow(hasCursor: row.id == activeRowID, compactMeta: .after) {
 						Text(verbatim: row.meta)
 							.monospacedDigit()
 							.foregroundStyle(Color(.muted))
@@ -153,11 +138,7 @@ struct PaletteView: View {
 
 	private var macClipPrompt: some View {
 		VStack(alignment: .leading, spacing: 24) {
-			SpineRow(
-				isCompact: isCompact,
-				showBalancingRightTrack: showBalancingRightTrack,
-				metaAlignment: .top
-			) {
+			SpineRow(metaAlignment: .top) {
 				Text(verbatim: "clip url")
 					.foregroundStyle(Color(.muted))
 					.padding(.top, 2)
@@ -177,7 +158,7 @@ struct PaletteView: View {
 			.frame(minHeight: LichenMetrics.kozoRowHeight)
 
 			if let err = model.paletteErrorMessage {
-				SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
+				SpineRow {
 					Text(verbatim: "failed")
 						.foregroundStyle(Color(.ink))
 				} body: {
@@ -212,7 +193,7 @@ struct PaletteView: View {
 
 	private var macConnectPrompt: some View {
 		VStack(alignment: .leading, spacing: 24) {
-			SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
+			SpineRow {
 				Text(verbatim: "status")
 					.foregroundStyle(Color(.muted))
 			} body: {
@@ -222,11 +203,7 @@ struct PaletteView: View {
 			}
 			.frame(minHeight: LichenMetrics.kozoRowHeight)
 
-			SpineRow(
-				isCompact: isCompact,
-				showBalancingRightTrack: showBalancingRightTrack,
-				metaAlignment: .top
-			) {
+			SpineRow(metaAlignment: .top) {
 				Text(verbatim: "server url")
 					.foregroundStyle(Color(.muted))
 					.padding(.top, 2)
@@ -242,7 +219,7 @@ struct PaletteView: View {
 			}
 			.frame(minHeight: LichenMetrics.kozoRowHeight)
 
-			SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
+			SpineRow {
 				Text(verbatim: "token")
 					.foregroundStyle(Color(.muted))
 			} body: {
@@ -260,7 +237,7 @@ struct PaletteView: View {
 			.frame(minHeight: LichenMetrics.kozoRowHeight)
 
 			if let err = model.paletteErrorMessage {
-				SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
+				SpineRow {
 					Text(verbatim: "failed")
 						.foregroundStyle(Color(.ink))
 				} body: {
@@ -300,8 +277,7 @@ struct PaletteView: View {
 					tokenFocused = true
 				}
 			} else {
-				// Palette stays mounted off-screen on iOS, so explicitly clear its focus on close
-				// or the keyboard stays frozen over the underlying screen (e.g. after delete note).
+				// The closed palette stays mounted off-screen: left focused, it would keep the keyboard up.
 				queryFocusTrigger = 0
 				promptFocusTrigger = 0
 				tokenFocused = false
@@ -337,68 +313,40 @@ struct PaletteView: View {
 		return VStack(spacing: 0) {
 			ScrollView {
 				VStack(alignment: .leading, spacing: 0) {
-					if isSearching {
-						Spacer(minLength: 24)
-						VStack(alignment: .leading, spacing: 0) {
-							ForEach(model.paletteRows) { row in
-								Button {
-									model.runPaletteRow(row)
-								} label: {
-									HStack(alignment: .firstTextBaseline, spacing: 16) {
-										VStack(alignment: .leading, spacing: 0) {
-											Text(verbatim: row.title)
-												.font(.kozo)
-												.foregroundStyle(Color(.ink))
-												.lineLimit(1)
-												.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
-											if let sub = row.subtitle, !sub.isEmpty {
-												Text(verbatim: sub)
-													.font(.kozo)
-													.foregroundStyle(Color(.muted))
-													.lineLimit(1)
-													.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
-											}
-										}
-										Spacer()
-										if !row.meta.isEmpty {
-											Text(verbatim: row.meta)
-												.font(.kozo)
-												.monospacedDigit()
-												.foregroundStyle(Color(.muted))
-										}
-									}
-									.padding(.vertical, 6)
-								}
-								.buttonStyle(.plain)
-							}
-						}
-					} else {
-						VStack(alignment: .leading, spacing: 0) {
-							ForEach(model.paletteRows) { row in
-								Button {
-									model.runPaletteRow(row)
-								} label: {
-									HStack {
-										Text(verbatim: row.title)
+					ForEach(model.paletteRows) { row in
+						Button {
+							model.runPaletteRow(row)
+						} label: {
+							HStack(alignment: .firstTextBaseline, spacing: isSearching ? 16 : nil) {
+								VStack(alignment: .leading, spacing: 0) {
+									Text(verbatim: row.title)
+										.font(.kozo)
+										.foregroundStyle(Color(.ink))
+										.lineLimit(1)
+										.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
+									if let sub = row.subtitle, !sub.isEmpty {
+										Text(verbatim: sub)
 											.font(.kozo)
-											.foregroundStyle(Color(.ink))
-											.lineLimit(1)
-										Spacer()
-										Text(verbatim: row.meta)
-											.font(.kozo)
-											.monospacedDigit()
 											.foregroundStyle(Color(.muted))
+											.lineLimit(1)
+											.frame(minHeight: LichenMetrics.kozoRowHeight, alignment: .leading)
 									}
-									.frame(minHeight: LichenMetrics.kozoRowHeight)
-									.padding(.vertical, 6)
 								}
-								.buttonStyle(.plain)
+								Spacer()
+								if !row.meta.isEmpty {
+									Text(verbatim: row.meta)
+										.font(.kozo)
+										.monospacedDigit()
+										.foregroundStyle(Color(.muted))
+								}
 							}
+							.padding(.vertical, 6)
 						}
+						.buttonStyle(.plain)
 					}
 				}
 				.padding(.horizontal, 20)
-				.padding(.top, 24)
+				.padding(.top, isSearching ? 48 : 24)
 				.padding(.bottom, 16)
 			}
 			.scrollIndicators(.hidden)

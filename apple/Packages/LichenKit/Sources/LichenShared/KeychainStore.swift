@@ -26,17 +26,12 @@ public enum KeychainError: Error, LocalizedError, Sendable {
 	}
 }
 
-/// Keychain storage for the Lichen Bearer token and API origin.
-/// Uses the data-protection keychain when a shared `accessGroup` is configured so macOS and iOS
-/// main app + Share Extension share credentials cleanly without touching GRDB.
+/// With the access group's entitlement the app and Share Extension share one login; without it the app has its own.
 public struct KeychainStore: Sendable {
 	private static let logger = Logger(subsystem: LichenIdentifiers.bundleID, category: "keychain")
 	private static let tokenAccount = "api_token"
 	private static let urlAccount = "api_base_url"
 
-	/// Shared Keychain store configured with the Lichen App Group / Keychain Access Group
-	/// so the main app and Share Extension read the same credentials when entitlements are active
-	/// (automatically falling back to the app-local keychain when running without a paid dev profile).
 	public static let shared = KeychainStore(accessGroup: LichenIdentifiers.appGroupID)
 
 	public let service: String
@@ -71,11 +66,6 @@ public struct KeychainStore: Sendable {
 		try writeString(normalizedURL, account: Self.urlAccount)
 	}
 
-	public func clearCredentials() throws {
-		try deleteItem(account: Self.tokenAccount)
-		try deleteItem(account: Self.urlAccount)
-	}
-
 	private func baseQuery(account: String, includeAccessGroup: Bool) -> [String: Any] {
 		var query: [String: Any] = [
 			kSecClass as String: kSecClassGenericPassword,
@@ -104,7 +94,7 @@ public struct KeychainStore: Sendable {
 			status = SecItemCopyMatching(fallback as CFDictionary, &result)
 		}
 		if status == errSecItemNotFound, accessGroup != nil {
-			// Check legacy app-local partition and migrate transparently if present
+			// Saved before the app had the entitlement: copy it over.
 			var legacy = baseQuery(account: account, includeAccessGroup: false)
 			legacy[kSecReturnData as String] = true
 			legacy[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -162,17 +152,5 @@ public struct KeychainStore: Sendable {
 			return
 		}
 		throw KeychainError.unexpectedStatus(updateStatus)
-	}
-
-	private func deleteItem(account: String) throws {
-		let query = baseQuery(account: account, includeAccessGroup: accessGroup != nil)
-		var status = SecItemDelete(query as CFDictionary)
-		if status == errSecMissingEntitlement, accessGroup != nil {
-			let fallback = baseQuery(account: account, includeAccessGroup: false)
-			status = SecItemDelete(fallback as CFDictionary)
-		}
-		guard status == errSecSuccess || status == errSecItemNotFound else {
-			throw KeychainError.unexpectedStatus(status)
-		}
 	}
 }

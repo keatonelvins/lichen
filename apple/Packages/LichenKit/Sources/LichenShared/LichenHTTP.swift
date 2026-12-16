@@ -30,9 +30,7 @@ public enum LichenAPIError: Error, LocalizedError, Sendable {
 	case httpError(status: Int, message: String)
 	case decodingFailed(String)
 
-	/// True only for permanent payload/resource rejections that will never succeed on retry.
-	/// Auth failures (401/403), missing credentials, timeouts (408), and rate limits (429) are NOT permanent
-	/// so queued clips are never dropped if a token is rotated or expired.
+	/// A queued clip is dropped on these. Not on 401 or 403, which a new token fixes.
 	public var isPermanentClientError: Bool {
 		switch self {
 		case .invalidURL, .unsupportedProtocolVersion:
@@ -66,7 +64,6 @@ public enum LichenAPIError: Error, LocalizedError, Sendable {
 	}
 }
 
-/// Shared, GRDB-free HTTP client used by both `ClipClient` (Share Extension) and `LichenAPI` (main app).
 public struct LichenHTTPClient: Sendable {
 	public let credentials: LichenCredentials
 	private let transport: any HTTPTransport

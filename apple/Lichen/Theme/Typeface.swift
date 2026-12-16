@@ -11,7 +11,7 @@ enum Typeface: String, CaseIterable {
 	case kozo = "Kozo-Regular"
 
 	#if os(macOS)
-	/// Immutable CoreFoundation `CTFontDescriptor` wrapper (CoreText descriptors are immutable and thread-safe).
+	/// Core Text descriptors are immutable, so sharing one across threads is safe.
 	private nonisolated struct ImmutableDescriptor: @unchecked Sendable {
 		let value: CTFontDescriptor?
 	}
@@ -34,7 +34,7 @@ enum Typeface: String, CaseIterable {
 	}
 	#endif
 
-	/// Sizes are fixed by design: the type system does not scale with Dynamic Type.
+	/// Fixed by design: text does not scale with Dynamic Type.
 	func font(size: CGFloat) -> Font {
 		#if os(macOS)
 		Font(platformFont(size: size))
@@ -58,6 +58,5 @@ enum Typeface: String, CaseIterable {
 }
 
 extension Font {
-	/// The one Kozo size, used for everything.
 	static let kozo = Typeface.kozo.font(size: LichenMetrics.kozoSize)
 }

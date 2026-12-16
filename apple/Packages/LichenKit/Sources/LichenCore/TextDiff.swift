@@ -6,28 +6,10 @@ public enum DiffLineKind: Sendable, Equatable {
 	case del
 }
 
-public struct DiffLine: Sendable, Equatable, Identifiable {
-	public let id: Int
-	public let kind: DiffLineKind
-	public let text: String
-
-	public init(id: Int, kind: DiffLineKind, text: String) {
-		self.id = id
-		self.kind = kind
-		self.text = text
-	}
-}
-
 public struct WordDiffSpan: Sendable, Equatable, Identifiable {
 	public let id: Int
 	public let kind: DiffLineKind
 	public let text: String
-
-	public init(id: Int, kind: DiffLineKind, text: String) {
-		self.id = id
-		self.kind = kind
-		self.text = text
-	}
 }
 
 public struct WordDiffLine: Sendable, Equatable, Identifiable {
@@ -35,178 +17,50 @@ public struct WordDiffLine: Sendable, Equatable, Identifiable {
 	public let hasAdditions: Bool
 	public let hasDeletions: Bool
 	public let spans: [WordDiffSpan]
-
-	public init(id: Int, hasAdditions: Bool, hasDeletions: Bool, spans: [WordDiffSpan]) {
-		self.id = id
-		self.hasAdditions = hasAdditions
-		self.hasDeletions = hasDeletions
-		self.spans = spans
-	}
 }
 
-/// Deterministic line-based Myers diff for snapshot history display.
 public enum TextDiff {
-	private static func normalize(_ text: String) -> String {
-		text.replacingOccurrences(of: "\r\n", with: "\n")
-	}
-
 	private static func splitLines(_ text: String) -> [String] {
 		if text.isEmpty { return [] }
-		return normalize(text).components(separatedBy: "\n")
+		return text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
 	}
 
-	private static func matchingPairs(_ a: [String], _ b: [String]) -> [(Int, Int)] {
-		var prefix = 0
-		let minLen = min(a.count, b.count)
-		while prefix < minLen && a[prefix] == b[prefix] {
-			prefix += 1
-		}
-
-		var suffix = 0
-		while suffix < minLen - prefix && a[a.count - 1 - suffix] == b[b.count - 1 - suffix] {
-			suffix += 1
-		}
-
-		var pairs: [(Int, Int)] = []
-		pairs.reserveCapacity(minLen)
-		for i in 0..<prefix {
-			pairs.append((i, i))
-		}
-
-		let aMid = Array(a[prefix..<(a.count - suffix)])
-		let bMid = Array(b[prefix..<(b.count - suffix)])
-		if !aMid.isEmpty && !bMid.isEmpty {
-			for (ai, bi) in myersMatches(aMid, bMid) {
-				pairs.append((prefix + ai, prefix + bi))
+	/// Every token of `old` and `new` in reading order, a removal before what replaced it.
+	private static func diff(old: [String], new: [String]) -> [(kind: DiffLineKind, text: String)] {
+		var removed: Set<Int> = []
+		var inserted: Set<Int> = []
+		for change in new.difference(from: old) {
+			switch change {
+			case .remove(let offset, _, _): removed.insert(offset)
+			case .insert(let offset, _, _): inserted.insert(offset)
 			}
 		}
-
-		for i in 0..<suffix {
-			pairs.append((a.count - suffix + i, b.count - suffix + i))
-		}
-		return pairs
-	}
-
-	private static func myersMatches(_ a: [String], _ b: [String]) -> [(Int, Int)] {
-		let n = a.count
-		let m = b.count
-		let maxD = min(n + m, 1500)
-		let offset = maxD
-		var v = [Int](repeating: -1, count: 2 * maxD + 1)
-		v[offset + 1] = 0
-
-		var trace: [[Int]] = []
-		trace.reserveCapacity(min(maxD + 1, 128))
-		var foundD = -1
-
-		outer: for d in 0...maxD {
-			// Diagonal k only reads k±1, which this round never writes, so `v` updates in place.
-			trace.append(v)
-			var k = -d
-			while k <= d {
-				let xStart: Int = if k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1]) {
-					v[offset + k + 1]
-				} else {
-					v[offset + k - 1] + 1
-				}
-				var x = xStart
-				var y = x - k
-				while x < n && y < m && a[x] == b[y] {
-					x += 1
-					y += 1
-				}
-				v[offset + k] = x
-				if x >= n && y >= m {
-					foundD = d
-					break outer
-				}
-				k += 2
-			}
-		}
-
-		guard foundD >= 0 else { return [] }
-
-		var matches: [(Int, Int)] = []
-		var x = n
-		var y = m
-
-		for d in stride(from: foundD, through: 0, by: -1) {
-			let prevV = trace[d]
-			let k = x - y
-			let prevK: Int = if k == -d || (k != d && prevV[offset + k - 1] < prevV[offset + k + 1]) {
-				k + 1
+		var out: [(kind: DiffLineKind, text: String)] = []
+		var oldIndex = 0
+		var newIndex = 0
+		while oldIndex < old.count || newIndex < new.count {
+			if removed.contains(oldIndex) {
+				out.append((.del, old[oldIndex]))
+				oldIndex += 1
+			} else if inserted.contains(newIndex) {
+				out.append((.add, new[newIndex]))
+				newIndex += 1
 			} else {
-				k - 1
+				out.append((.same, old[oldIndex]))
+				oldIndex += 1
+				newIndex += 1
 			}
-			let prevX = prevV[offset + prevK]
-			let prevY = prevX - prevK
-
-			while x > prevX && y > prevY {
-				x -= 1
-				y -= 1
-				matches.append((x, y))
-			}
-			if d > 0 {
-				x = prevX
-				y = prevY
-			}
-		}
-
-		matches.reverse()
-		return matches
-	}
-
-	/// Compute line diff from `oldText` to `newText`.
-	public static func diffLines(old oldText: String, new newText: String) -> [DiffLine] {
-		let a = splitLines(oldText)
-		let b = splitLines(newText)
-		let matches = matchingPairs(a, b)
-		var out: [DiffLine] = []
-		var ai = 0
-		var bi = 0
-		var idx = 0
-
-		for (ma, mb) in matches {
-			while ai < ma {
-				out.append(DiffLine(id: idx, kind: .del, text: a[ai]))
-				idx += 1
-				ai += 1
-			}
-			while bi < mb {
-				out.append(DiffLine(id: idx, kind: .add, text: b[bi]))
-				idx += 1
-				bi += 1
-			}
-			out.append(DiffLine(id: idx, kind: .same, text: a[ma]))
-			idx += 1
-			ai = ma + 1
-			bi = mb + 1
-		}
-		while ai < a.count {
-			out.append(DiffLine(id: idx, kind: .del, text: a[ai]))
-			idx += 1
-			ai += 1
-		}
-		while bi < b.count {
-			out.append(DiffLine(id: idx, kind: .add, text: b[bi]))
-			idx += 1
-			bi += 1
 		}
 		return out
 	}
 
-	/// Diff helper:
-	/// - Conflict snapshot: additions show what restoring the overwritten revision brings back.
-	/// - Normal snapshot: additions show what changed since that snapshot.
-	public static func historyDiff(currentBody: String, revision: NoteRevision) -> [DiffLine] {
-		if revision.source == .conflict {
-			return diffLines(old: currentBody, new: revision.body)
-		}
-		return diffLines(old: revision.body, new: currentBody)
+	/// Additions show what restoring a conflict copy brings back, or what changed since any other version.
+	static func historyDiff(currentBody: String, revision: NoteRevision) -> [(kind: DiffLineKind, text: String)] {
+		let current = splitLines(currentBody)
+		let saved = splitLines(revision.body)
+		return revision.source == .conflict ? diff(old: current, new: saved) : diff(old: saved, new: current)
 	}
 
-	/// Word-level diff grouped by display line so inline prose edits highlight changed words
-	/// without `+`/`-` prefixes colliding with `- ` bullet lists.
 	public static func historyWordDiff(currentBody: String, revision: NoteRevision) -> [WordDiffLine] {
 		let lineDiff = historyDiff(currentBody: currentBody, revision: revision)
 		var result: [WordDiffLine] = []
@@ -278,7 +132,7 @@ public enum TextDiff {
 		return result
 	}
 
-	/// Tokenize a single line into alternating word and whitespace tokens for clean word-level diffs.
+	/// Words and the whitespace between them, alternating.
 	private static func tokenizeWords(_ line: String) -> [String] {
 		guard !line.isEmpty else { return [] }
 		var tokens: [String] = []
@@ -299,25 +153,8 @@ public enum TextDiff {
 	}
 
 	private static func diffWords(old: String, new: String) -> [WordDiffSpan] {
-		let a = tokenizeWords(old)
-		let b = tokenizeWords(new)
-		let matches = matchingPairs(a, b)
-		var raw: [(DiffLineKind, String)] = []
-		var ai = 0
-		var bi = 0
-		for (ma, mb) in matches {
-			while ai < ma { raw.append((.del, a[ai])); ai += 1 }
-			while bi < mb { raw.append((.add, b[bi])); bi += 1 }
-			raw.append((.same, a[ma]))
-			ai = ma + 1
-			bi = mb + 1
-		}
-		while ai < a.count { raw.append((.del, a[ai])); ai += 1 }
-		while bi < b.count { raw.append((.add, b[bi])); bi += 1 }
-
-		// Coalesce adjacent spans of the same kind for clean AttributedString rendering.
 		var merged: [WordDiffSpan] = []
-		for (kind, text) in raw {
+		for (kind, text) in diff(old: tokenizeWords(old), new: tokenizeWords(new)) {
 			if let last = merged.last, last.kind == kind {
 				merged[merged.count - 1] = WordDiffSpan(id: last.id, kind: kind, text: last.text + text)
 			} else {
@@ -327,7 +164,6 @@ public enum TextDiff {
 		return merged
 	}
 
-	/// Word-level addition/removal counts between `currentBody` and `revision`.
 	public static func wordDelta(currentBody: String, revision: NoteRevision) -> (added: Int, removed: Int) {
 		let lines = historyWordDiff(currentBody: currentBody, revision: revision)
 		var added = 0
@@ -343,7 +179,7 @@ public enum TextDiff {
 		return (added, removed)
 	}
 
-	/// Human-readable revision size label (`+4 words`, `−2 words`, `+6 −2 words`, or `no change`).
+	/// `+4 words`, `−2 words`, `+6 −2 words` or `no change`.
 	public static func revisionSizeLabel(currentBody: String, revision: NoteRevision) -> String {
 		let (added, removed) = wordDelta(currentBody: currentBody, revision: revision)
 		if added == 0 && removed == 0 { return "no change" }

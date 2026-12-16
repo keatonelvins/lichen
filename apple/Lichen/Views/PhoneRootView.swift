@@ -4,11 +4,6 @@ import LichenShared
 import SwiftUI
 import UIKit
 
-/// 4-layer iOS Companion stack with 1:1 finger-tracking interactive gestures:
-/// - Layer 0: Space index + tap-below-last-item blank space + bottom lowercase word strip (`notes  journal  cuts`)
-/// - Layer 1: Chrome-less detail sheet with interactive left-edge swipe right peeling back to live index
-/// - Layer 2: History sheet (`done` top-right)
-/// - Layer 3: Spotlight-like 1:1 pull-down / push-up unified palette sheet
 struct PhoneRootView: View {
 	@Bindable var model: AppModel
 
@@ -53,8 +48,6 @@ struct PhoneRootView: View {
 					revisions: model.historyRevisions,
 					selectedIndex: model.selectedRevisionIndex,
 					isMac: false,
-					isCompact: true,
-					showBalancingRightTrack: false,
 					onSelectIndex: { model.selectedRevisionIndex = $0 },
 					onRestore: { model.restoreRevision($0) },
 					onClose: { model.historyOpen = false }
@@ -63,18 +56,13 @@ struct PhoneRootView: View {
 				.zIndex(20)
 			}
 
-			PaletteView(
-				model: model,
-				isMac: false,
-				isCompact: true,
-				showBalancingRightTrack: false
-			)
+			PaletteView(model: model, isMac: false)
 			.offset(y: computedPaletteOffsetY)
 			.opacity(model.paletteOpen || isDraggingPalette ? 1 : 0)
 			.allowsHitTesting(model.paletteOpen || isDraggingPalette)
 			.zIndex(30)
 		}
-		.background(Color(.ground).ignoresSafeArea())
+		.background(Color(.ground))
 		.onGeometryChange(for: CGSize.self) { $0.size } action: { _, size in
 			if size.width > 0 && size.height > 0 {
 				containerSize = size
@@ -99,7 +87,7 @@ struct PhoneRootView: View {
 		.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
 			isKeyboardUp = false
 		}
-		.environment(\.focusRequestHandled, model.focusRequestHandled)
+		.environment(model)
 	}
 
 	private func resetActiveGestures() {
@@ -148,8 +136,7 @@ struct PhoneRootView: View {
 					return
 				}
 
-				// Pull down works from the top strip OR when scrolled to the top.
-				// While History sheet is open, require the top strip so scrolling back up inside History never triggers palette.
+				// History only opens the palette from the top strip, so scrolling back up in it never does.
 				let canPullPalette: Bool = if model.historyOpen {
 					startY <= 56
 				} else if hasDetail {
@@ -277,7 +264,6 @@ private struct PhoneIndexLayer: View {
 				onScrollAtTopChanged(atTop)
 			}
 
-			// Bottom lowercase word strip (`notes  journal  cuts`)
 			HStack(spacing: 16) {
 				ForEach(SpaceTab.primaryTabs) { tab in
 					Button {
@@ -315,23 +301,9 @@ private struct PhoneListContent: View {
 				phoneEmptyActions(for: .note)
 			} else {
 				ForEach(model.notesList) { note in
-					Button {
+					PhoneNoteRow(title: note.displayTitle, time: model.noteRelativeTimeLabels[note.id] ?? "") {
 						model.navigate(to: .note(note.id, fromTrash: false))
-					} label: {
-						HStack(alignment: .firstTextBaseline, spacing: 16) {
-							Text(verbatim: note.displayTitle)
-								.foregroundStyle(Color(.ink))
-								.lineLimit(1)
-							Spacer()
-							Text(verbatim: model.noteRelativeTimeLabels[note.id] ?? "")
-								.monospacedDigit()
-								.foregroundStyle(Color(.muted))
-						}
-						.font(.kozo)
-						.frame(minHeight: LichenMetrics.kozoRowHeight)
-						.padding(.vertical, 5)
 					}
-					.buttonStyle(.plain)
 				}
 			}
 
@@ -405,23 +377,9 @@ private struct PhoneListContent: View {
 				}
 
 				ForEach(model.cutsList) { cut in
-					Button {
+					PhoneNoteRow(title: cut.isRead ? cut.displayTitle : "\(cut.displayTitle) ·", time: model.noteRelativeTimeLabels[cut.id] ?? "") {
 						model.navigate(to: .note(cut.id, fromTrash: false))
-					} label: {
-						HStack(alignment: .firstTextBaseline, spacing: 16) {
-							Text(verbatim: cut.isRead ? cut.displayTitle : "\(cut.displayTitle) ·")
-								.foregroundStyle(Color(.ink))
-								.lineLimit(1)
-							Spacer()
-							Text(verbatim: model.noteRelativeTimeLabels[cut.id] ?? "")
-								.monospacedDigit()
-								.foregroundStyle(Color(.muted))
-						}
-						.font(.kozo)
-						.frame(minHeight: LichenMetrics.kozoRowHeight)
-						.padding(.vertical, 5)
 					}
-					.buttonStyle(.plain)
 				}
 			}
 
@@ -433,23 +391,9 @@ private struct PhoneListContent: View {
 					.frame(minHeight: LichenMetrics.kozoRowHeight)
 			} else {
 				ForEach(model.trashList) { note in
-					Button {
+					PhoneNoteRow(title: note.displayTitle, time: model.noteRelativeTimeLabels[note.id] ?? "", spacing: nil) {
 						model.navigate(to: .note(note.id, fromTrash: true))
-					} label: {
-						HStack {
-							Text(verbatim: note.displayTitle)
-								.foregroundStyle(Color(.ink))
-								.lineLimit(1)
-							Spacer()
-							Text(verbatim: model.noteRelativeTimeLabels[note.id] ?? "")
-								.monospacedDigit()
-								.foregroundStyle(Color(.muted))
-						}
-						.font(.kozo)
-						.frame(minHeight: LichenMetrics.kozoRowHeight)
-						.padding(.vertical, 5)
 					}
-					.buttonStyle(.plain)
 				}
 			}
 		}
@@ -469,6 +413,31 @@ private struct PhoneListContent: View {
 			}
 			.buttonStyle(.plain)
 		}
+	}
+}
+
+private struct PhoneNoteRow: View {
+	let title: String
+	let time: String
+	var spacing: CGFloat? = 16
+	let onOpen: () -> Void
+
+	var body: some View {
+		Button(action: onOpen) {
+			HStack(alignment: .firstTextBaseline, spacing: spacing) {
+				Text(verbatim: title)
+					.foregroundStyle(Color(.ink))
+					.lineLimit(1)
+				Spacer()
+				Text(verbatim: time)
+					.monospacedDigit()
+					.foregroundStyle(Color(.muted))
+			}
+			.font(.kozo)
+			.frame(minHeight: LichenMetrics.kozoRowHeight)
+			.padding(.vertical, 5)
+		}
+		.buttonStyle(.plain)
 	}
 }
 
@@ -605,62 +574,16 @@ private struct PhoneDetailLayer: View {
 }
 
 #if DEBUG
-@MainActor
-private func makePhonePreviewModel(route: Route? = nil, openPalette: Bool = false) -> AppModel {
-	let db = try! LichenDatabase.inMemory()
-	let model = AppModel(database: db, keychain: KeychainStore(service: "com.keatonelvins.lichen.preview"))
-	let n1 = Note(
-		id: "PREV_N1",
-		slug: "quiet-software",
-		space: .note,
-		title: "Quiet Software",
-		body: "Everything you write is pure, uniform plain text.\n\nNo cards, no borders, no badges.",
-		rev: 1,
-		updatedAt: "2026-12-03T18:00:00.000Z"
-	)
-	let n2 = Note(
-		id: "PREV_N2",
-		slug: "reading-list",
-		space: .note,
-		title: "Notes on Reading Slowly",
-		body: "The screen should feel like an unhurried sheet of paper.",
-		rev: 2,
-		updatedAt: "2026-12-02T14:00:00.000Z"
-	)
-	let cut = Note(
-		id: "PREV_C1",
-		slug: "on-craft",
-		space: .cut,
-		title: "Tools That Get Out of the Way",
-		body: "Good software respects attention in HTML and CSS.\n\n- Keep one rhythm\n- Subtract chrome\n\n> Restraint is the absence of friction.\n\nKeep the surface calm.",
-		sourceURL: "https://example.org/essays/tools",
-		author: "Jane Doe",
-		publishedAt: "2026-11-28T12:00:00.000Z",
-		rev: 3,
-		updatedAt: "2026-12-01T09:00:00.000Z"
-	)
-	for n in [n1, n2, cut] {
-		_ = try? db.saveLocalNote(
-			n,
-			patch: NotePatch(id: n.id, space: n.space, slug: n.slug, title: n.title, body: n.body, sourceURL: n.sourceURL, author: n.author, publishedAt: n.publishedAt)
-		)
-	}
-	model.reloadLocalData()
-	if let route { model.navigate(to: route) }
-	if openPalette { model.openPalette() }
-	return model
-}
-
 #Preview("iOS Notes Index") {
-	PhoneRootView(model: makePhonePreviewModel())
+	PhoneRootView(model: makePreviewModel())
 }
 
 #Preview("iOS Cut") {
-	PhoneRootView(model: makePhonePreviewModel(route: .note("PREV_C1", fromTrash: false)))
+	PhoneRootView(model: makePreviewModel(route: .note("PREV_C1", fromTrash: false)))
 }
 
 #Preview("iOS Palette") {
-	PhoneRootView(model: makePhonePreviewModel(openPalette: true))
+	PhoneRootView(model: makePreviewModel(openPalette: true))
 }
 #endif
 #endif

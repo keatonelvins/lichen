@@ -34,17 +34,6 @@ public struct QueuedClip: Codable, Sendable, Equatable, Identifiable {
 	}
 }
 
-public enum ClipInboxError: Error, LocalizedError, Sendable {
-	case appGroupUnavailable(String)
-
-	public var errorDescription: String? {
-		switch self {
-		case .appGroupUnavailable(let id):
-			"App Group container (\(id)) is unavailable for offline queuing"
-		}
-	}
-}
-
 /// File-based App Group `inbox/` queue.
 /// Share Extensions write here when offline so they never open GRDB (avoiding iOS `0xDEAD10cc` locks).
 public struct ClipInbox: Sendable {
@@ -57,11 +46,8 @@ public struct ClipInbox: Sendable {
 
 	/// Returns the shared App Group `inbox/` directory when the App Group entitlement is active,
 	/// or `nil` when unavailable (never silently falls back to a private per-process directory).
-	public static func sharedIfAvailable(
-		appGroupID: String = LichenIdentifiers.appGroupID,
-		fileManager: FileManager = .default
-	) -> ClipInbox? {
-		guard let container = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) else {
+	public static func sharedIfAvailable() -> ClipInbox? {
+		guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: LichenIdentifiers.appGroupID) else {
 			return nil
 		}
 		return ClipInbox(directoryURL: container.appendingPathComponent("inbox", isDirectory: true))
@@ -74,7 +60,6 @@ public struct ClipInbox: Sendable {
 		return clip
 	}
 
-	/// Records one more failed extraction and returns the updated clip.
 	@discardableResult
 	public func recordFailedExtraction(_ clip: QueuedClip) throws -> QueuedClip {
 		var updated = clip

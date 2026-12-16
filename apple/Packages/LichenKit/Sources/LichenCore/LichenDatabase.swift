@@ -3,217 +3,7 @@ import GRDB
 import LichenShared
 import OSLog
 
-/// Outbox patch for `note.upsert` — optional fields preserve metadata-vs-body independence.
-public struct NotePatch: Codable, Sendable, Equatable {
-	public var id: String
-	public var space: NoteSpace?
-	public var slug: String?
-	public var title: String?
-	public var body: String?
-	public var sourceURL: String?
-	public var author: String?
-	public var publishedAt: String?
-	/// `.none` leaves `read_at` untouched; `.some(nil)` marks unread (`read_at = null`); `.some(iso)` marks read.
-	public var readAt: String??
-	public var snapshotBefore: Bool?
-
-	public enum CodingKeys: String, CodingKey {
-		case id
-		case space
-		case slug
-		case title
-		case body
-		case sourceURL = "source_url"
-		case author
-		case publishedAt = "published_at"
-		case readAt = "read_at"
-		case snapshotBefore = "snapshot_before"
-	}
-
-	public init(
-		id: String,
-		space: NoteSpace? = nil,
-		slug: String? = nil,
-		title: String? = nil,
-		body: String? = nil,
-		sourceURL: String? = nil,
-		author: String? = nil,
-		publishedAt: String? = nil,
-		readAt: String?? = nil,
-		snapshotBefore: Bool? = nil
-	) {
-		self.id = id
-		self.space = space
-		self.slug = slug
-		self.title = title
-		self.body = body
-		self.sourceURL = sourceURL
-		self.author = author
-		self.publishedAt = publishedAt
-		self.readAt = readAt
-		self.snapshotBefore = snapshotBefore
-	}
-
-	/// Hand-written only for `read_at`: the synthesized decoder reads an explicit `null` as "absent".
-	/// (The synthesized encoder already writes `.some(nil)` as `null` and skips `.none`.)
-	public init(from decoder: Decoder) throws {
-		let c = try decoder.container(keyedBy: CodingKeys.self)
-		self.id = try c.decode(String.self, forKey: .id)
-		self.space = try c.decodeIfPresent(NoteSpace.self, forKey: .space)
-		self.slug = try c.decodeIfPresent(String.self, forKey: .slug)
-		self.title = try c.decodeIfPresent(String.self, forKey: .title)
-		self.body = try c.decodeIfPresent(String.self, forKey: .body)
-		self.sourceURL = try c.decodeIfPresent(String.self, forKey: .sourceURL)
-		self.author = try c.decodeIfPresent(String.self, forKey: .author)
-		self.publishedAt = try c.decodeIfPresent(String.self, forKey: .publishedAt)
-		self.readAt = c.contains(.readAt) ? .some(try c.decodeIfPresent(String.self, forKey: .readAt)) : nil
-		self.snapshotBefore = try c.decodeIfPresent(Bool.self, forKey: .snapshotBefore)
-	}
-
-	public var isReadStateOnly: Bool {
-		readAt != nil
-			&& space == nil && slug == nil && title == nil && body == nil
-			&& sourceURL == nil && author == nil && publishedAt == nil && snapshotBefore == nil
-	}
-
-	/// This patch with every field `newer` sets laid over it.
-	public func merged(with newer: NotePatch) -> NotePatch {
-		var copy = self
-		copy.space = newer.space ?? copy.space
-		copy.slug = newer.slug ?? copy.slug
-		copy.title = newer.title ?? copy.title
-		copy.body = newer.body ?? copy.body
-		copy.sourceURL = newer.sourceURL ?? copy.sourceURL
-		copy.author = newer.author ?? copy.author
-		copy.publishedAt = newer.publishedAt ?? copy.publishedAt
-		if let readAt = newer.readAt { copy.readAt = readAt }
-		if newer.snapshotBefore == true { copy.snapshotBefore = true }
-		return copy
-	}
-}
-
-/// Wire mutation stored verbatim as JSON in `pending_mutations.payload_json` and sent directly to `POST /sync`:
-/// the patch's fields, flat, beside the mutation's own.
-@dynamicMemberLookup
-public struct NoteMutationWire: Codable, Sendable, Equatable {
-	public var mutationID: String
-	public var op: String
-	public var source: String?
-	public var baseRev: Int?
-	public var patch: NotePatch
-
-	private enum CodingKeys: String, CodingKey {
-		case mutationID = "mutation_id"
-		case op
-		case source
-		case baseRev = "base_rev"
-	}
-
-	public init(mutationID: String, op: String, source: String?, baseRev: Int?, patch: NotePatch) {
-		self.mutationID = mutationID
-		self.op = op
-		self.source = source
-		self.baseRev = baseRev
-		self.patch = patch
-	}
-
-	public init(from decoder: Decoder) throws {
-		let c = try decoder.container(keyedBy: CodingKeys.self)
-		self.mutationID = try c.decode(String.self, forKey: .mutationID)
-		self.op = try c.decode(String.self, forKey: .op)
-		self.source = try c.decodeIfPresent(String.self, forKey: .source)
-		self.baseRev = try c.decodeIfPresent(Int.self, forKey: .baseRev)
-		self.patch = try NotePatch(from: decoder)
-	}
-
-	public func encode(to encoder: Encoder) throws {
-		var c = encoder.container(keyedBy: CodingKeys.self)
-		try c.encode(mutationID, forKey: .mutationID)
-		try c.encode(op, forKey: .op)
-		try c.encodeIfPresent(source, forKey: .source)
-		try c.encodeIfPresent(baseRev, forKey: .baseRev)
-		try patch.encode(to: encoder)
-	}
-
-	public subscript<Value>(dynamicMember keyPath: KeyPath<NotePatch, Value>) -> Value {
-		patch[keyPath: keyPath]
-	}
-
-	public static func upsert(mutationID: String, baseRev: Int?, patch: NotePatch) -> NoteMutationWire {
-		NoteMutationWire(mutationID: mutationID, op: "note.upsert", source: "app", baseRev: baseRev, patch: patch)
-	}
-
-	public static func delete(mutationID: String, baseRev: Int?, id: String) -> NoteMutationWire {
-		NoteMutationWire(mutationID: mutationID, op: "note.delete", source: nil, baseRev: baseRev, patch: NotePatch(id: id))
-	}
-}
-
-public struct PendingMutation: Codable, Sendable, Equatable, Identifiable, FetchableRecord, PersistableRecord {
-	public static let databaseTableName = "pending_mutations"
-
-	public var mutationID: String
-	public var entityType: String
-	public var entityID: String
-	public var op: String
-	public var payloadJSON: String
-	public var baseRev: Int?
-	public var inFlight: Bool
-	public var createdAt: String
-
-	public var id: String { mutationID }
-
-	public enum CodingKeys: String, CodingKey {
-		case mutationID = "mutation_id"
-		case entityType = "entity_type"
-		case entityID = "entity_id"
-		case op
-		case payloadJSON = "payload_json"
-		case baseRev = "base_rev"
-		case inFlight = "in_flight"
-		case createdAt = "created_at"
-	}
-
-	public init(
-		mutationID: String = ULID.generate(),
-		entityID: String,
-		op: String,
-		payloadJSON: String,
-		baseRev: Int?,
-		inFlight: Bool = false,
-		createdAt: String = LichenDate.iso8601Now()
-	) {
-		self.mutationID = mutationID
-		self.entityType = "note"
-		self.entityID = entityID
-		self.op = op
-		self.payloadJSON = payloadJSON
-		self.baseRev = baseRev
-		self.inFlight = inFlight
-		self.createdAt = createdAt
-	}
-
-	/// A fresh outbox row carrying `wire`.
-	init(_ wire: NoteMutationWire) throws {
-		self.init(
-			mutationID: wire.mutationID,
-			entityID: wire.patch.id,
-			op: wire.op,
-			payloadJSON: try Self.payload(wire),
-			baseRev: wire.baseRev
-		)
-	}
-
-	static func payload(_ wire: NoteMutationWire) throws -> String {
-		String(decoding: try JSONEncoder().encode(wire), as: UTF8.self)
-	}
-
-	public func wire() throws -> NoteMutationWire {
-		try JSONDecoder().decode(NoteMutationWire.self, from: Data(payloadJSON.utf8))
-	}
-}
-
-/// Local SQLite + FTS5 mirror managed via GRDB.swift.
-/// Never opened by the Share Extension (only by the main Lichen app).
+/// iOS kills the Share Extension if it opens this, so only the app does.
 public final class LichenDatabase: Sendable {
 	private static let logger = Logger(subsystem: LichenIdentifiers.bundleID, category: "database")
 	private static let summaryColumns = """
@@ -228,37 +18,27 @@ public final class LichenDatabase: Sendable {
 		try Self.migrator.migrate(writer)
 	}
 
-	/// On-disk WAL database inside Application Support (Debug and Release use separate folders).
-	public static func openOnDisk(at url: URL? = nil) throws -> LichenDatabase {
-		let fileURL: URL
-		if let url {
-			fileURL = url
-		} else {
-			let support = try FileManager.default.url(
-				for: .applicationSupportDirectory,
-				in: .userDomainMask,
-				appropriateFor: nil,
-				create: true
-			)
-			let dir = support.appendingPathComponent(LichenIdentifiers.databaseDirectoryName, isDirectory: true)
-			try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-			fileURL = dir.appendingPathComponent("lichen.sqlite")
-		}
+	public static func openOnDisk() throws -> LichenDatabase {
+		let support = try FileManager.default.url(
+			for: .applicationSupportDirectory,
+			in: .userDomainMask,
+			appropriateFor: nil,
+			create: true
+		)
+		let dir = support.appendingPathComponent(LichenIdentifiers.databaseDirectoryName, isDirectory: true)
+		try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		let fileURL = dir.appendingPathComponent("lichen.sqlite")
 		var config = Configuration()
-		config.foreignKeysEnabled = true
 		config.busyMode = .timeout(5)
 		let pool = try DatabasePool(path: fileURL.path, configuration: config)
 		return try LichenDatabase(writer: pool)
 	}
 
-	/// In-memory database for unit tests and SwiftUI previews.
 	public static func inMemory() throws -> LichenDatabase {
-		var config = Configuration()
-		config.foreignKeysEnabled = true
-		let queue = try DatabaseQueue(configuration: config)
-		return try LichenDatabase(writer: queue)
+		try LichenDatabase(writer: DatabaseQueue())
 	}
 
+	/// Keeps its first name, so databases from before the later migrations were folded in skip it.
 	private static var migrator: DatabaseMigrator {
 		var migrator = DatabaseMigrator()
 		migrator.registerMigration("v1_initial_schema") { db in
@@ -274,12 +54,11 @@ public final class LichenDatabase: Sendable {
 					slug TEXT NOT NULL,
 					space TEXT NOT NULL CHECK (space IN ('note', 'journal', 'cut')),
 					title TEXT NOT NULL,
-					font TEXT NOT NULL DEFAULT 'kozo' CHECK (font IN ('kozo', 'bolex')),
 					body TEXT NOT NULL DEFAULT '',
 					source_url TEXT,
 					author TEXT,
 					published_at TEXT,
-					conflict_rev_id TEXT,
+					read_at TEXT,
 					rev INTEGER NOT NULL DEFAULT 0,
 					created_at TEXT NOT NULL,
 					updated_at TEXT NOT NULL,
@@ -314,56 +93,11 @@ public final class LichenDatabase: Sendable {
 					title TEXT NOT NULL,
 					body TEXT NOT NULL,
 					source TEXT NOT NULL,
-					base_rev INTEGER,
 					rev INTEGER NOT NULL,
 					created_at TEXT NOT NULL
 				);
 				CREATE INDEX idx_revisions_cache_note ON note_revisions_cache(note_id, created_at DESC);
 			""")
-		}
-		migrator.registerMigration("v2_distill") { db in
-			try db.execute(sql: """
-				DROP TABLE IF EXISTS events;
-				DROP TABLE IF EXISTS rss_feeds_cache;
-				DROP TABLE IF EXISTS rss_items_cache;
-				DELETE FROM note_revisions_cache;
-				DELETE FROM pending_mutations WHERE entity_type != 'note';
-			""")
-			// Upgrade any pre-distill outbox rows (stored as bare NotePatch / EntityDeletePayload) to NoteMutationWire.
-			let existing = try PendingMutation.fetchAll(db, sql: "SELECT * FROM pending_mutations")
-			let decoder = JSONDecoder()
-			let encoder = JSONEncoder()
-			for row in existing {
-				let data = Data(row.payloadJSON.utf8)
-				if (try? decoder.decode(NoteMutationWire.self, from: data)) != nil {
-					continue
-				}
-				let wire: NoteMutationWire
-				if row.op == "note.delete" {
-					wire = .delete(mutationID: row.mutationID, baseRev: row.baseRev, id: row.entityID)
-				} else if let patch = try? decoder.decode(NotePatch.self, from: data) {
-					wire = .upsert(mutationID: row.mutationID, baseRev: row.baseRev, patch: patch)
-				} else {
-					Self.logger.warning("Dropping undecodable legacy outbox mutation \(row.mutationID, privacy: .public) (op=\(row.op, privacy: .public))")
-					try db.execute(sql: "DELETE FROM pending_mutations WHERE mutation_id = ?", arguments: [row.mutationID])
-					continue
-				}
-				let json = String(decoding: try encoder.encode(wire), as: UTF8.self)
-				try db.execute(
-					sql: "UPDATE pending_mutations SET payload_json = ? WHERE mutation_id = ?",
-					arguments: [json, row.mutationID]
-				)
-			}
-		}
-		migrator.registerMigration("v3_read_at") { db in
-			let hasReadAt = try db.columns(in: "notes").contains { $0.name == "read_at" }
-			if !hasReadAt {
-				try db.execute(sql: "ALTER TABLE notes ADD COLUMN read_at TEXT")
-			}
-		}
-		migrator.registerMigration("v4_drop_font") { db in
-			// Every note is set in Kozo, so notes no longer carry a body face.
-			try db.execute(sql: "ALTER TABLE notes DROP COLUMN font")
 		}
 		return migrator
 	}
@@ -389,14 +123,6 @@ public final class LichenDatabase: Sendable {
 		return raw.flatMap { LichenDate.parseISO8601($0) }
 	}
 
-	public func hasPendingMutations(for noteID: String) throws -> Bool {
-		try writer.read { try Self.hasPending(noteID, in: $0) }
-	}
-
-	public func hasInFlightMutations(for noteID: String) throws -> Bool {
-		try writer.read { try Self.hasPending(noteID, inFlightOnly: true, in: $0) }
-	}
-
 	private static func hasPending(_ noteID: String, inFlightOnly: Bool = false, in db: Database) throws -> Bool {
 		try Bool.fetchOne(
 			db,
@@ -405,8 +131,8 @@ public final class LichenDatabase: Sendable {
 		) ?? false
 	}
 
-	/// Claim at most ONE mutation per `entity_id` (its oldest) ordered by `rowid ASC`, up to `limit` distinct notes.
-	/// Once marked `in_flight = 1`, a row is never reset back to `0` and never coalesced with later edits.
+	/// Each note's oldest mutation, so its writes reach the server in order. A claimed row never changes
+	/// again: a retry has to repeat it exactly.
 	public func claimPendingMutations(limit: Int = 10) async throws -> [PendingMutation] {
 		try await writer.write { db in
 			var claimed = try PendingMutation.fetchAll(
@@ -468,10 +194,8 @@ public final class LichenDatabase: Sendable {
 
 	// MARK: - Notes Mutations
 
-	/// Apply `patch` onto the latest DB row inside one atomic transaction and enqueue or coalesce
-	/// into a non-in-flight `NoteMutationWire` outbox row.
-	/// Patches with `snapshotBefore == true` (history restore) never coalesce over an unsent upsert
-	/// so unsynced local edits reach the server first and are preserved before the restore applies.
+	/// Adds to the note's unsent edit if it has one. A history restore (`snapshotBefore`) queues behind it
+	/// instead, so the server has that edit before the restore replaces it.
 	@discardableResult
 	public func saveLocalNote(
 		_ fallbackNote: Note,
@@ -496,9 +220,6 @@ public final class LichenDatabase: Sendable {
 				if let slug = normalizedPatch.slug { current.slug = slug }
 				if let title = normalizedPatch.title { current.title = title }
 				if let body = normalizedPatch.body { current.body = body }
-				if let sourceURL = normalizedPatch.sourceURL { current.sourceURL = sourceURL }
-				if let author = normalizedPatch.author { current.author = author }
-				if let publishedAt = normalizedPatch.publishedAt { current.publishedAt = publishedAt }
 				if let readAt = normalizedPatch.readAt { current.readAt = readAt }
 				if !normalizedPatch.isReadStateOnly {
 					current.updatedAt = LichenDate.iso8601Now()
@@ -514,7 +235,6 @@ public final class LichenDatabase: Sendable {
 
 			try Self.upsertNoteRow(target, in: db)
 
-			// Coalesce ONLY into an un-sent (`in_flight = 0`) note.upsert when not requesting a pre-restore snapshot.
 			if normalizedPatch.snapshotBefore != true,
 			   let queued = try PendingMutation.fetchOne(
 				db,
@@ -588,15 +308,6 @@ public final class LichenDatabase: Sendable {
 		}
 	}
 
-	public func purgeLocalNote(id: String) throws {
-		try writer.write { db in
-			try db.execute(sql: "DELETE FROM notes_fts WHERE note_id = ?", arguments: [id])
-			try db.execute(sql: "DELETE FROM note_revisions_cache WHERE note_id = ?", arguments: [id])
-			try db.execute(sql: "DELETE FROM pending_mutations WHERE entity_id = ?", arguments: [id])
-			try db.execute(sql: "DELETE FROM notes WHERE id = ?", arguments: [id])
-		}
-	}
-
 	public func applyAuthoritativeNote(_ note: Note, force: Bool = false) async throws {
 		try await writer.write { db in
 			if !force, try Self.hasPending(note.id, in: db) { return }
@@ -616,13 +327,12 @@ public final class LichenDatabase: Sendable {
 
 		guard !tokens.isEmpty else { return nil }
 		return tokens
-			.map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }
+			.map { "\"\($0)\"*" }
 			.joined(separator: " ")
 	}
 
 	public func searchNotesFTS(
 		query: String,
-		space: NoteSpace? = nil,
 		limit: Int = 30
 	) throws -> [NoteSearchMatch] {
 		let clampedLimit = min(100, max(1, limit))
@@ -639,11 +349,10 @@ public final class LichenDatabase: Sendable {
 						WHERE notes_fts MATCH ?
 						  AND n.deleted_at IS NULL
 						  AND n.purged_at IS NULL
-						  AND (? IS NULL OR n.space = ?)
 						ORDER BY rank ASC, n.updated_at DESC
 						LIMIT ?
 					""",
-					arguments: [fts, space?.rawValue, space?.rawValue, clampedLimit]
+					arguments: [fts, clampedLimit]
 				)
 				return rows.map { row in
 					NoteSearchMatch(
@@ -666,12 +375,11 @@ public final class LichenDatabase: Sendable {
 				sql: """
 					SELECT id, substr(body, 1, 120) AS snippet FROM notes
 					WHERE deleted_at IS NULL AND purged_at IS NULL
-					  AND (? IS NULL OR space = ?)
 					  AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')
 					ORDER BY updated_at DESC
 					LIMIT ?
 				""",
-				arguments: [space?.rawValue, space?.rawValue, pattern, pattern, clampedLimit]
+				arguments: [pattern, pattern, clampedLimit]
 			)
 			return rows.map { row in
 				NoteSearchMatch(noteID: row["id"] ?? "", snippet: row["snippet"] ?? "", rank: 0)
@@ -681,19 +389,13 @@ public final class LichenDatabase: Sendable {
 
 	// MARK: - Apply Server Sync Response
 
-	/// Atomically apply one page of `/sync` response:
-	/// - Deletes acknowledged mutations.
-	/// - Advances follow-up `base_rev` only when the server returned the exact body we sent.
-	/// - Never overwrites `body` or `rev` on `openDirtyNoteID` while the user has unsaved edits.
 	public func applySyncPage(
-		sentMutations: [PendingMutation],
 		results: [SyncMutationResultDTO],
 		changes: [SyncChangeDTO],
 		nextSinceRev: Int,
 		openDirtyNoteID: String?
 	) async throws {
 		try await writer.write { db in
-			let sentByID = Dictionary(uniqueKeysWithValues: sentMutations.map { ($0.mutationID, $0) })
 			let remoteNotesByID = Dictionary(uniqueKeysWithValues: changes.map { ($0.data.id, $0.data) })
 			var needsFullReconcile = false
 
@@ -716,40 +418,25 @@ public final class LichenDatabase: Sendable {
 				   let entityID = result.entityID,
 				   remoteNotesByID[entityID] == nil
 				{
-					// Server ignored this mutation (e.g. stale delete vs remote edit, or purged tombstone)
-					// and its authoritative row wasn't in this page; reconcile so local state cannot diverge.
+					// The server kept its own version and this page doesn't have it, so fetch everything again.
 					needsFullReconcile = true
 				}
 
 				let wasApplied = result.status == "applied"
 					|| (result.status == "duplicate" && result.originalStatus != "ignored")
-				if let entityID = result.entityID,
-				   let newRev = result.rev,
-				   wasApplied,
-				   let sent = sentByID[result.mutationID]
-				{
-					var safeToAdvance = true
-					if sent.op == "note.upsert",
-					   let remote = remoteNotesByID[entityID],
-					   let sentBody = try? sent.wire().patch.body,
-					   remote.body.replacingOccurrences(of: "\r\n", with: "\n") != sentBody.replacingOccurrences(of: "\r\n", with: "\n")
-					{
-						safeToAdvance = false
-					}
-					if safeToAdvance {
-						let followUps = try PendingMutation.fetchAll(
-							db,
-							sql: "SELECT * FROM pending_mutations WHERE entity_id = ? AND in_flight = 0 AND mutation_id != ?",
-							arguments: [entityID, result.mutationID]
+				if wasApplied, let entityID = result.entityID, let newRev = result.rev {
+					let followUps = try PendingMutation.fetchAll(
+						db,
+						sql: "SELECT * FROM pending_mutations WHERE entity_id = ? AND in_flight = 0 AND mutation_id != ?",
+						arguments: [entityID, result.mutationID]
+					)
+					for row in followUps {
+						var wire = try row.wire()
+						wire.baseRev = newRev
+						try db.execute(
+							sql: "UPDATE pending_mutations SET base_rev = ?, payload_json = ? WHERE mutation_id = ?",
+							arguments: [newRev, try PendingMutation.payload(wire), row.mutationID]
 						)
-						for row in followUps {
-							var wire = try row.wire()
-							wire.baseRev = newRev
-							try db.execute(
-								sql: "UPDATE pending_mutations SET base_rev = ?, payload_json = ? WHERE mutation_id = ?",
-								arguments: [newRev, try PendingMutation.payload(wire), row.mutationID]
-							)
-						}
 					}
 				}
 
@@ -808,14 +495,13 @@ public final class LichenDatabase: Sendable {
 
 	// MARK: - Internal SQLite / FTS5 Helper
 
-	/// Every write to `notes` comes through here (or `purgeLocalNote`), which keeps `notes_fts` holding
-	/// exactly the live rows' current text. A write that leaves the indexed text as it was (read state,
-	/// a trashed note, the server echoing an edit back) skips re-tokenizing the body.
-	/// Byte equality: `==` treats differently-normalized Unicode as equal, but the tokenizer does not.
+	/// `==` treats differently normalized Unicode as equal, but the tokenizer does not.
 	private static func sameBytes(_ lhs: String, _ rhs: String) -> Bool {
 		lhs.utf8.elementsEqual(rhs.utf8)
 	}
 
+	/// Every write to `notes` comes through here, so `notes_fts` holds exactly the live rows' current text.
+	/// Rebuilding a long note's index is slow, so a write that leaves its text alone skips it.
 	private static func upsertNoteRow(_ note: Note, in db: Database) throws {
 		let previous = try Row.fetchOne(
 			db,

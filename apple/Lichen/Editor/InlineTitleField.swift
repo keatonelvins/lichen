@@ -10,10 +10,7 @@ enum InlineTitleStyle {
 	case top
 }
 
-/// Editable muted Kozo title field for every note, journal day, and Cut: a flush-right wrapping side head in
-/// the left 13ch spine (Mac), level with body line 1, or top-left (wrapping on compact Mac; one line that scrolls
-/// sideways while editing on iPhone). Never truncated, never auto-selects text when opened.
-/// Strictly three colours (inverse ink background + ground text on selection).
+/// The title of a note, journal day, or cut: beside line 1 of the body on a wide Mac window, above it elsewhere.
 struct InlineTitleField: View {
 	let text: String
 	let style: InlineTitleStyle
@@ -89,10 +86,7 @@ struct InlineTitleField: View {
 
 #if os(macOS)
 
-/// macOS `NSTextView`-backed input field guaranteeing:
-/// - Strict three-colour inverse selection (`Ink` background + `Ground` text), never system highlight.
-/// - Zero automatic select-all when focused (places caret cleanly at end).
-/// - Exact `24pt` Kozo line height so left-track side-head titles share line 1's baseline with `PlainTextEditor`.
+/// Unlike `TextField`, it never selects all on focus, selects in the three colors, and shares the body's baselines.
 struct LichenInputField: NSViewRepresentable {
 	let text: String
 	let placeholder: String
@@ -100,7 +94,6 @@ struct LichenInputField: NSViewRepresentable {
 	var alignment: TextAlignment = .leading
 	var isMultiline: Bool = false
 	var isMutedWhenUnfocused: Bool = false
-	var isEnabled: Bool = true
 	var focusTrigger: Int = 0
 	let onChange: (String) -> Void
 	var onSubmit: () -> Void = {}
@@ -134,40 +127,20 @@ struct LichenInputField: NSViewRepresentable {
 			undoManager
 		}
 
-		func textDidBeginEditing(_ notification: Notification) {
-			isFocused = true
-			if let tv = notification.object as? LichenFieldTextView {
-				applyStyle(to: tv)
-			}
-		}
-
-		func textDidEndEditing(_ notification: Notification) {
-			isFocused = false
-			if let tv = notification.object as? LichenFieldTextView {
-				applyStyle(to: tv)
-			}
-		}
-
 		func textDidChange(_ notification: Notification) {
 			guard !isProgrammaticUpdate, let tv = notification.object as? LichenFieldTextView else { return }
 			// Never push partial IME composition or clobber marked-text styling.
 			guard !tv.hasMarkedText() else { return }
-			let raw = tv.string
-			if raw.contains("\n") || raw.contains("\r") {
-				let cleaned = raw
-					.replacingOccurrences(of: "\r\n", with: " ")
-					.replacingOccurrences(of: "\n", with: " ")
-					.replacingOccurrences(of: "\r", with: " ")
-				isProgrammaticUpdate = true
-				tv.string = cleaned
-				applyStyle(to: tv)
-				isProgrammaticUpdate = false
-				parent.onChange(cleaned)
-				return
-			}
 			tv.invalidateIntrinsicContentSize()
 			tv.needsDisplay = true
-			parent.onChange(raw)
+			parent.onChange(tv.string)
+		}
+
+		/// Pasted line breaks go in as spaces. Replacing them after the paste left undo with the wrong ranges.
+		func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
+			guard let text, text.contains(where: \.isNewline) else { return true }
+			textView.insertText(String(text.map { $0.isNewline ? " " : $0 }), replacementRange: range)
+			return false
 		}
 
 		func applyStyle(to tv: LichenFieldTextView) {
@@ -261,8 +234,6 @@ struct LichenInputField: NSViewRepresentable {
 		let coord = context.coordinator
 		coord.parent = self
 		wireHandlers(on: tv, coordinator: coord, context: context)
-		tv.isEditable = isEnabled
-		tv.isSelectable = isEnabled
 		tv.textContainer?.maximumNumberOfLines = isMultiline ? 0 : 1
 
 		if tv.string != text && !tv.hasMarkedText() {
@@ -293,9 +264,8 @@ struct LichenInputField: NSViewRepresentable {
 		let width = proposal.width ?? LichenMetrics.measureWidth
 		guard width > 0 else { return nil }
 		if let container = nsView.textContainer, let layoutManager = nsView.layoutManager {
-			// The container tracks the view's width, so it only wraps at `width` while the view is that wide.
-			// Measuring at the view's current width instead returned the old layout's height whenever the
-			// field kept its identity across a width change (left track to top and back).
+			// The container wraps at the view's width, so measure with the view at `width`. Otherwise a title
+			// that moved between the left track and the top kept its old height.
 			let current = nsView.frame.size
 			if current.width != width { nsView.setFrameSize(NSSize(width: width, height: current.height)) }
 			defer { if current.width != width { nsView.setFrameSize(current) } }
@@ -340,16 +310,8 @@ final class LichenFieldTextView: LichenTextView {
 		}
 	}
 
-	override func becomeFirstResponder() -> Bool {
-		let ok = super.becomeFirstResponder()
-		if ok { onFocusChanged?(true) }
-		return ok
-	}
-
-	override func resignFirstResponder() -> Bool {
-		let ok = super.resignFirstResponder()
-		if ok { onFocusChanged?(false) }
-		return ok
+	override func didChangeFocus(_ focused: Bool) {
+		onFocusChanged?(focused)
 	}
 
 	override var intrinsicContentSize: NSSize {
@@ -424,7 +386,6 @@ final class LichenFieldTextView: LichenTextView {
 
 #else
 
-/// iOS native input field with strict three-colour tint and focus trigger.
 struct LichenInputField: View {
 	let text: String
 	let placeholder: String
@@ -432,7 +393,6 @@ struct LichenInputField: View {
 	var alignment: TextAlignment = .leading
 	var isMultiline: Bool = false
 	var isMutedWhenUnfocused: Bool = false
-	var isEnabled: Bool = true
 	var focusTrigger: Int = 0
 	let onChange: (String) -> Void
 	var onSubmit: () -> Void = {}
@@ -441,7 +401,7 @@ struct LichenInputField: View {
 
 	@State private var draft: String = ""
 	@FocusState private var isFocused: Bool
-	@Environment(\.focusRequestHandled) private var focusRequestHandled
+	@Environment(AppModel.self) private var model: AppModel?
 
 	var body: some View {
 		ZStack(alignment: .leading) {
@@ -465,7 +425,6 @@ struct LichenInputField: View {
 			.foregroundStyle((isMutedWhenUnfocused && !isFocused) ? Color(.muted) : Color(.ink))
 			.tint(Color(.ink))
 			.multilineTextAlignment(alignment)
-			.disabled(!isEnabled)
 			.focused($isFocused)
 			.onSubmit(onSubmit)
 			.onAppear {
@@ -489,7 +448,7 @@ struct LichenInputField: View {
 				if newValue != text { onChange(newValue) }
 			}
 			.onChange(of: isFocused) { _, focused in
-				if focused { focusRequestHandled() }
+				if focused { model?.focusRequestHandled() }
 			}
 			.onChange(of: focusTrigger) { _, count in
 				isFocused = count > 0

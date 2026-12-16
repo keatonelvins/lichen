@@ -3,9 +3,7 @@ import AppKit
 import LichenCore
 import SwiftUI
 
-/// Zero-latency local AppKit keyDown monitor implementing Lichen's macOS keyboard system.
-/// Strictly uses `⌘` for command shortcuts (never aliasing `⌃` so native macOS Emacs bindings
-/// `⌃A/E/K/N/P` stay intact inside editors). Never steals keys during IME composition (`hasMarkedText`).
+/// Handles the keys that aren't in the menus. `⌃` stays free for Emacs bindings, and IME composition comes first.
 @MainActor
 final class MacKeyboardController {
 	private let model: AppModel
@@ -91,7 +89,6 @@ final class MacKeyboardController {
 		let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 		let keyCode = event.keyCode
 
-		// 1. Keys sheet
 		if model.keysSheetOpen {
 			if isStandardSystemCommand(hasCmd: hasCmd, hasShift: hasShift, chars: chars) {
 				return false
@@ -102,7 +99,6 @@ final class MacKeyboardController {
 			return true
 		}
 
-		// 2. Unified Palette (`⌘K`)
 		if model.paletteOpen {
 			if keyCode == 53 { // Esc
 				if model.paletteSubmode != .root {
@@ -139,7 +135,6 @@ final class MacKeyboardController {
 			return false
 		}
 
-		// 3. History drawer (`⌘⇧H`)
 		if model.historyOpen {
 			if isStandardSystemCommand(hasCmd: hasCmd, hasShift: hasShift, chars: chars) {
 				return false
@@ -170,7 +165,6 @@ final class MacKeyboardController {
 			return true
 		}
 
-		// 4. Global `⌘` shortcuts
 		if hasCmd {
 			if !hasShift && chars == "k" {
 				fieldBeforePalette = isEditingText() ? window.firstResponder as? NSTextView : nil
@@ -199,7 +193,7 @@ final class MacKeyboardController {
 			return false
 		}
 
-		// 5. Escape: 1st blurs editor, 2nd returns to list
+		// The first esc leaves the editor, the second returns to the list.
 		if keyCode == 53 {
 			if isEditingText() {
 				blurTextEditor()
@@ -227,7 +221,6 @@ final class MacKeyboardController {
 
 		guard noMods else { return false }
 
-		// 6. Unmodified global navigation outside text inputs
 		switch chars {
 		case "a": model.navigate(to: .list(.note)); return true
 		case "s": model.navigate(to: .list(.journal)); return true
@@ -240,7 +233,6 @@ final class MacKeyboardController {
 		if keyCode == 123 { model.navigateBack(); return true }
 		if keyCode == 124 { model.navigateForward(); return true }
 
-		// 7. Route-specific unmodified keys
 		switch model.currentRoute {
 		case .list(let space):
 			if chars == "j" || keyCode == 125 {

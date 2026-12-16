@@ -27,13 +27,6 @@ enum SpaceTab: String, CaseIterable, Identifiable, Sendable {
 enum Route: Equatable, Hashable, Sendable {
 	case list(SpaceTab)
 	case note(String, fromTrash: Bool = false)
-
-	var space: SpaceTab {
-		switch self {
-		case .list(let s): s
-		case .note(_, let fromTrash): fromTrash ? .trash : .note
-		}
-	}
 }
 
 enum PaletteScope: Equatable, Sendable {
@@ -100,7 +93,6 @@ enum PaletteEngine {
 	) -> [PaletteAction] {
 		var list: [PaletteAction] = []
 
-		// 1. Contextual actions
 		if let note = activeNote {
 			if note.isDeleted {
 				list.append(
@@ -173,7 +165,6 @@ enum PaletteEngine {
 			}
 		}
 
-		// 2. Global actions
 		list.append(
 			PaletteAction(
 				id: "glob-new-note",
@@ -391,7 +382,7 @@ enum PaletteEngine {
 		return rows
 	}
 
-	/// Returns the remaining inline autocomplete suffix when a live note's title starts with `query`.
+	/// The rest of the first note title that starts with `query`.
 	static func autocompleteSuffix(query: String, liveNotes: [NoteSummary]) -> String {
 		guard !query.isEmpty, !query.hasPrefix(" ") else { return "" }
 		let lower = query.lowercased()

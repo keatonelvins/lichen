@@ -1,17 +1,16 @@
 import SwiftUI
 
-/// Symmetric macOS 3-track spine (`13ch | 70ch | 13ch` with `40pt` column gaps and `48pt` top silence).
-/// - `>= 1024pt` (the whole spine fits): 3 tracks, the body centred at full measure.
-/// - `< 1024pt`: one column as on iPhone, the meta placed by `compactMeta`. At the switch the body is
-///   already where the stacked layout centres it, so the text neither moves sideways nor re-wraps.
-///
-/// Both arrangements are one `Layout` over the same two subviews, so crossing the switch moves the
-/// meta and body without remounting them: an editor keeps its caret, focus, and undo history.
+extension EnvironmentValues {
+	/// The Mac window is too narrow for the three-track spine.
+	@Entry var isCompact = false
+}
+
+/// The Mac page, `13ch | 70ch | 13ch`, or one column when compact. Both are one `Layout` over the same
+/// two views, so crossing over keeps an editor's caret, focus, and undo history.
 struct SpineRow<Meta: View, BodyContent: View>: View {
 	enum CompactMeta { case above, before, after }
 
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
+	@Environment(\.isCompact) private var isCompact
 	let hasCursor: Bool
 	let compactMeta: CompactMeta
 	let metaAlignment: VerticalAlignment
@@ -19,16 +18,12 @@ struct SpineRow<Meta: View, BodyContent: View>: View {
 	@ViewBuilder let bodyContent: BodyContent
 
 	init(
-		isCompact: Bool = false,
-		showBalancingRightTrack: Bool = true,
 		hasCursor: Bool = false,
 		compactMeta: CompactMeta = .above,
 		metaAlignment: VerticalAlignment = .firstTextBaseline,
 		@ViewBuilder meta: () -> Meta,
 		@ViewBuilder body: () -> BodyContent
 	) {
-		self.isCompact = isCompact
-		self.showBalancingRightTrack = showBalancingRightTrack
 		self.hasCursor = hasCursor
 		self.compactMeta = compactMeta
 		self.metaAlignment = metaAlignment
@@ -54,7 +49,7 @@ struct SpineRow<Meta: View, BodyContent: View>: View {
 	}
 
 	private var arrangement: SpineTracks.Arrangement {
-		guard isCompact else { return .tracks(balanced: showBalancingRightTrack) }
+		guard isCompact else { return .tracks }
 		return switch compactMeta {
 		case .above: .stacked
 		case .before: .metaLeading
@@ -67,7 +62,7 @@ struct SpineRow<Meta: View, BodyContent: View>: View {
 struct SpineTracks: Layout {
 	enum Arrangement: Equatable {
 		/// `13ch | 70ch | 13ch`; the balancing right track gives way before the body narrows.
-		case tracks(balanced: Bool)
+		case tracks
 		/// Meta above the body, one column of at most `70ch`.
 		case stacked
 		/// Meta at its own width before or after the body on one row.
@@ -131,10 +126,10 @@ struct SpineTracks: Layout {
 		var plan = Plan()
 
 		switch arrangement {
-		case .tracks(let balanced):
+		case .tracks:
 			let lead = LichenMetrics.metaTrackWidth + LichenMetrics.columnGap
 			let bodyWidth = min(LichenMetrics.measureWidth, max(0, width - lead))
-			let rightTrack = balanced ? min(lead, max(0, width - lead - bodyWidth)) : 0
+			let rightTrack = min(lead, max(0, width - lead - bodyWidth))
 			let x0 = max(0, (width - lead - bodyWidth - rightTrack) / 2)
 
 			plan.meta.proposal = ProposedViewSize(width: LichenMetrics.metaTrackWidth, height: nil)
@@ -187,7 +182,7 @@ struct SpineTracks: Layout {
 	}
 }
 
-/// The one cursor across lists, palette, and history: a crisp `10×1pt` horizontal dash in the gutter.
+/// The one cursor across lists, palette, and history.
 struct GutterDash: View {
 	var body: some View {
 		Rectangle()
@@ -196,7 +191,6 @@ struct GutterDash: View {
 	}
 }
 
-/// Quiet top-right status text ("(unsynced)" only after local edits wait several minutes). Absent when nominal.
 struct QuietStatusOverlay: View {
 	let indicator: String?
 

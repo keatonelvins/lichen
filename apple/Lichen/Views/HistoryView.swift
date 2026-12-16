@@ -2,16 +2,11 @@ import LichenCore
 import LichenShared
 import SwiftUI
 
-/// File history & word-level snapshot diff screen (`⌘⇧H` on Mac, sheet on iOS).
-/// Opens with the note title, labels snapshots by source and word delta (never `rev N`),
-/// uses margin marks instead of `+`/`-` beside content, and keeps underline strictly for links.
 struct HistoryView: View {
 	let note: Note
 	let revisions: [NoteRevision]
 	let selectedIndex: Int
 	let isMac: Bool
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 	let onSelectIndex: (Int) -> Void
 	let onRestore: (NoteRevision) -> Void
 	let onClose: () -> Void
@@ -54,7 +49,7 @@ struct HistoryView: View {
 	private var macLayout: some View {
 		ScrollView {
 			VStack(alignment: .leading, spacing: 0) {
-				SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
+				SpineRow {
 					Text(verbatim: "history")
 						.foregroundStyle(Color(.muted))
 				} body: {
@@ -66,7 +61,7 @@ struct HistoryView: View {
 				.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 				if revisions.isEmpty {
-					SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
+					SpineRow {
 						Color.clear.frame(height: 1)
 					} body: {
 						Text(verbatim: "no prior snapshots")
@@ -76,16 +71,10 @@ struct HistoryView: View {
 					.frame(minHeight: LichenMetrics.kozoRowHeight)
 				} else {
 					VStack(alignment: .leading, spacing: 0) {
-						ForEach(revisions.indices, id: \.self) { idx in
-							let rev = revisions[idx]
+						ForEach(revisions.enumerated(), id: \.element.id) { idx, rev in
 							let sizeLabel = sizeLabelsByID[rev.id] ?? ""
 							let dateLabel = LichenDate.compactRelativeLabel(from: rev.createdAt)
-							SpineRow(
-								isCompact: isCompact,
-								showBalancingRightTrack: showBalancingRightTrack,
-								hasCursor: idx == selectedIndex,
-								compactMeta: .after
-							) {
+							SpineRow(hasCursor: idx == selectedIndex, compactMeta: .after) {
 								Text(verbatim: dateLabel)
 									.monospacedDigit()
 									.foregroundStyle(Color(.muted))
@@ -107,12 +96,7 @@ struct HistoryView: View {
 					.padding(.bottom, LichenMetrics.kozoRowHeight)
 
 					if let rev = selectedRevision {
-						SpineRow(
-							isCompact: isCompact,
-							showBalancingRightTrack: showBalancingRightTrack,
-							hasCursor: true,
-							compactMeta: .after
-						) {
+						SpineRow(hasCursor: true, compactMeta: .after) {
 							Text(verbatim: "r")
 								.foregroundStyle(Color(.muted))
 						} body: {
@@ -132,9 +116,7 @@ struct HistoryView: View {
 						WordDiffBlock(
 							currentBody: note.body,
 							revision: rev,
-							isMac: true,
-							isCompact: isCompact,
-							showBalancingRightTrack: showBalancingRightTrack
+							isMac: true
 						)
 					}
 				}
@@ -176,8 +158,7 @@ struct HistoryView: View {
 							.foregroundStyle(Color(.muted))
 					} else {
 						VStack(alignment: .leading, spacing: 0) {
-							ForEach(revisions.indices, id: \.self) { idx in
-								let rev = revisions[idx]
+							ForEach(revisions.enumerated(), id: \.element.id) { idx, rev in
 								let sizeLabel = sizeLabelsByID[rev.id] ?? ""
 								let dateLabel = LichenDate.compactRelativeLabel(from: rev.createdAt)
 								Button {
@@ -214,9 +195,7 @@ struct HistoryView: View {
 							WordDiffBlock(
 								currentBody: note.body,
 								revision: rev,
-								isMac: false,
-								isCompact: true,
-								showBalancingRightTrack: false
+								isMac: false
 							)
 						}
 					}
@@ -240,9 +219,8 @@ private struct WordDiffBlock: View {
 	let currentBody: String
 	let revision: NoteRevision
 	let isMac: Bool
-	let isCompact: Bool
-	let showBalancingRightTrack: Bool
 
+	@Environment(\.isCompact) private var isCompact
 	@State private var lines: [WordDiffLine] = []
 
 	private var diffKey: DiffKey {
@@ -253,7 +231,7 @@ private struct WordDiffBlock: View {
 		VStack(alignment: .leading, spacing: 0) {
 			ForEach(lines) { line in
 				if isMac && !isCompact {
-					SpineRow(isCompact: isCompact, showBalancingRightTrack: showBalancingRightTrack) {
+					SpineRow {
 						marginMark(for: line)
 					} body: {
 						diffLineText(line)
