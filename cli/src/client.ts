@@ -12,8 +12,6 @@ import type {
 export type { NoteRecord, NoteSpace };
 
 const MAX_CUT_BODY_CHARS = 350_000;
-const EXPORT_PAGE_LIMIT = 100;
-const MAX_EXPORT_PAGES = 1_000;
 
 /** An API call the server answered with an error; `status` is the HTTP status (401 when no token is set). */
 export class LichenApiError extends Error {
@@ -193,35 +191,18 @@ export class LichenClient {
 		return this.request(`/history/${encodeURIComponent(slug)}`);
 	}
 
-	/** Paginate all live notes through POST /sync so exports stay within Worker CPU/RPC budgets. */
-	async exportNotes(): Promise<NoteRecord[]> {
+	/** Every live note. */
+	async allNotes(): Promise<NoteRecord[]> {
 		const byId = new Map<string, NoteRecord>();
-		let sinceRev = 0;
-
-		for (let pageIndex = 0; pageIndex < MAX_EXPORT_PAGES; pageIndex++) {
-			const page = await this.request<SyncResponse>("/sync", {
+		let page: SyncResponse | undefined;
+		do {
+			const since_rev = page?.next_since_rev ?? 0;
+			page = await this.request<SyncResponse>("/sync", {
 				method: "POST",
-				body: JSON.stringify({
-					v: 1,
-					since_rev: sinceRev,
-					limit: EXPORT_PAGE_LIMIT,
-					mutations: [],
-				}),
+				body: JSON.stringify({ v: 1, since_rev, limit: 100, mutations: [] }),
 			});
-			for (const change of page.changes) {
-				byId.set(change.data.id, change.data);
-			}
-			if (!page.has_more) {
-				return Array.from(byId.values()).filter(
-					(note) => note.deleted_at === null && note.purged_at === null,
-				);
-			}
-			if (page.next_since_rev <= sinceRev) {
-				throw new Error("Sync pagination cursor did not advance during export");
-			}
-			sinceRev = page.next_since_rev;
-		}
-
-		throw new Error(`Export exceeded ${MAX_EXPORT_PAGES} sync pages`);
+			for (const { data } of page.changes) byId.set(data.id, data);
+		} while (page.has_more);
+		return [...byId.values()].filter((note) => note.deleted_at === null && note.purged_at === null);
 	}
 }

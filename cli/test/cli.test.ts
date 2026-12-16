@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { cutSummary, replaceUnique, runCli } from "../src/cli.ts";
-import { writeExportDirectory } from "../src/export.ts";
 import { clipUrl, googleDocTextUrl } from "../src/extract.ts";
 import { safeFetchText, validateExternalUrl } from "../src/fetch-safe.ts";
 
@@ -156,65 +155,6 @@ describe("cut summary", () => {
 			"  ## Day one",
 			"",
 		]);
-	});
-});
-
-describe("export safety", () => {
-	it("protects unmanaged user files, disambiguates case-insensitive collisions, and guards empty snapshots", () => {
-		const dir = makeTempDir();
-		const noteA = {
-			id: "01NOTE000000000000000000AA",
-			slug: "Alpha",
-			space: "note" as const,
-			title: "Alpha",
-			body: "first",
-			source_url: null,
-			author: null,
-			published_at: null,
-			read_at: null,
-			rev: 1,
-			created_at: "2026-12-03T00:00:00Z",
-			updated_at: "2026-12-03T00:00:00Z",
-			deleted_at: null,
-			purged_at: null,
-		};
-		const noteB = {
-			...noteA,
-			id: "01NOTE000000000000000000BB",
-			slug: "alpha",
-			body: "second",
-		};
-
-		writeExportDirectory(dir, [noteA, noteB]);
-		writeFileSync(join(dir, "notes", "user-unmanaged.md"), "keep me");
-
-		expect(existsSync(join(dir, "notes", "Alpha.md"))).toBe(true);
-		expect(existsSync(join(dir, "notes", "alpha-0000bb.md"))).toBe(true);
-
-		const emptyStats = writeExportDirectory(dir, []);
-		expect(emptyStats.removed).toBe(0);
-		expect(existsSync(join(dir, "notes", "Alpha.md"))).toBe(true);
-
-		const stats = writeExportDirectory(dir, [noteA]);
-		expect(stats.removed).toBe(1);
-		expect(existsSync(join(dir, "notes", "alpha-0000bb.md"))).toBe(false);
-		expect(existsSync(join(dir, "notes", "user-unmanaged.md"))).toBe(true);
-		expect(readFileSync(join(dir, "notes", "user-unmanaged.md"), "utf8")).toBe("keep me");
-
-		// Path traversal entries in manifest must never delete files outside targetDir
-		const outside = join(dir, "..", `lichen-outside-${Date.now()}.txt`);
-		writeFileSync(outside, "untouched");
-		try {
-			writeFileSync(
-				join(dir, ".lichen-export.json"),
-				JSON.stringify({ v: 1, files: [`../${outside.split("/").pop()}`] }),
-			);
-			const safeStats = writeExportDirectory(dir, [noteA]);
-			expect(safeStats.removed).toBe(0);
-			expect(existsSync(outside)).toBe(true);
-		} finally {
-			rmSync(outside, { force: true });
-		}
 	});
 });
 
@@ -441,11 +381,12 @@ describe("CLI command dispatch, config permissions, and paginated sync export", 
 		expect(await runCli(["history", "now", "--rev", "12"], io)).toBe(0);
 		expect(out.join("")).toBe("rev 12 body\n");
 
+		writeFileSync(join(exportDir, "deleted-on-the-server.md"), "still here");
 		expect(await runCli(["export", exportDir], io)).toBe(0);
-		expect(readFileSync(join(exportDir, "notes", "now.md"), "utf8")).toContain("hello world");
-		expect(readFileSync(join(exportDir, "cuts", "essay.md"), "utf8")).toContain("clipped body");
-		expect(existsSync(join(exportDir, "notes", "gone.md"))).toBe(false);
-		expect(existsSync(join(exportDir, ".lichen-export.json"))).toBe(true);
+		expect(readFileSync(join(exportDir, "now.md"), "utf8")).toContain("hello world");
+		expect(readFileSync(join(exportDir, "essay.md"), "utf8")).toContain("clipped body");
+		expect(existsSync(join(exportDir, "gone.md"))).toBe(false);
+		expect(existsSync(join(exportDir, "deleted-on-the-server.md"))).toBe(true);
 		const syncCursors = calls
 			.filter((c) => c.path === "/sync")
 			.map((c) => (c.body as { since_rev: number }).since_rev);

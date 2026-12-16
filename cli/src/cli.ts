@@ -1,6 +1,7 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { LichenApiError, LichenClient, type NoteRecord, type NoteSpace } from "./client.ts";
 import { loadConfig, saveConfig } from "./config.ts";
-import { writeExportDirectory } from "./export.ts";
 
 export interface RunIO {
 	stdin?: () => Promise<string>;
@@ -26,7 +27,7 @@ usage:
   lichen cut <url> [--title <title>] [--json]     fetches and extracts on this machine
   lichen history <note> [--rev N] [--json]
   lichen sessions                                 recent note sessions on the phone, as jsonl
-  lichen export <dir> [--force-empty-prune] [--json]
+  lichen export <dir>                             writes every note to <slug>.md, deletes nothing
   lichen auth [--url <url>] [--token <token> | --token-stdin] [--json]
 
 <note> is a slug or a journal day: journal (today), journal:yesterday, YYYY-MM-DD
@@ -598,7 +599,7 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 
 			case "export": {
 				const { flags, positionals } = parseCommandArgs(rest, {
-					booleans: new Set(["json", "force-empty-prune"]),
+					booleans: new Set(),
 					values: new Set(),
 				});
 				if (flags.get("help") === true) {
@@ -606,24 +607,14 @@ export async function runCli(argv: string[], io: RunIO = {}): Promise<number> {
 					return 0;
 				}
 				const dir = positionals[0];
-				if (!dir || positionals.length > 1) {
-					throw new Error("Usage: lichen export <dir> [--force-empty-prune] [--json]");
+				if (!dir || positionals.length > 1) throw new Error("Usage: lichen export <dir>");
+				const notes = await makeClient(env, io.fetchFn).allNotes();
+				mkdirSync(dir, { recursive: true });
+				for (const note of notes) {
+					const head = [note.title, note.source_url].filter(Boolean).join("\n");
+					writeFileSync(join(dir, `${note.slug}.md`), `${head}\n\n${note.body}\n`);
 				}
-				const asJson = flags.get("json") === true;
-				const client = makeClient(env, io.fetchFn);
-				const notes = await client.exportNotes();
-				const stats = writeExportDirectory(dir, notes, {
-					forcePruneEmpty: flags.get("force-empty-prune") === true,
-				});
-				if (asJson) {
-					out(`${JSON.stringify(stats, null, 2)}\n`);
-				} else {
-					out(
-						`exported ${stats.notes} notes, ${stats.journal} journal, ${stats.cuts} cuts` +
-							(stats.removed > 0 ? ` (removed ${stats.removed} stale)` : "") +
-							"\n",
-					);
-				}
+				out(`exported ${notes.length} notes\n`);
 				return 0;
 			}
 
